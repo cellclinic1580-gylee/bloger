@@ -1,0 +1,196 @@
+{
+  "products": {
+    "firestore": {
+      "rules": "rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /saved_searches/{searchId} {\n      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;\n      allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;\n    }\n    match /search_history/{historyId} {\n      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;\n      allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;\n    }\n    match /contact_history/{historyId} {\n      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;\n      allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;\n    }\n    match /user_settings/{settingId} {\n      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;\n      allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;\n    }\n    match /rank_snapshots/{snapshotId} {\n      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;\n      allow read, update, delete: if request.auth != null && resource.data.userId == request.auth.uid;\n    }\n  }\n}",
+      "schema": {
+        "saved_searches": {
+          "__schema__": {
+            "userId": "string",
+            "keyword": "string",
+            "createdAt": "timestamp",
+            "results": "array"
+          }
+        },
+        "search_history": {
+          "__schema__": {
+            "userId": "string",
+            "keyword": "string",
+            "device": "string",
+            "searchTab": "string",
+            "limit": "number",
+            "useAiAnalysis": "boolean",
+            "timestamp": "string",
+            "resultsCount": "number",
+            "results": "array"
+          }
+        },
+        "contact_history": {
+          "__schema__": {
+            "userId": "string",
+            "targetEmail": "string",
+            "blogId": "string",
+            "threadId": "string",
+            "sentAt": "timestamp"
+          }
+        },
+        "user_settings": {
+          "__schema__": {
+            "userId": "string",
+            "storeKeyword": "string",
+            "storePlaceUrls": "map",
+            "emailSubject": "string",
+            "emailContent": "string",
+            "senderEmail": "string",
+            "trackedKeywords": "array",
+            "emailTemplates": "array",
+            "activeTemplateIdx": "number",
+            "updatedAt": "timestamp"
+          }
+        },
+        "rank_snapshots": {
+          "__schema__": {
+            "userId": "string",
+            "keyword": "string",
+            "targetEntity": "string",
+            "device": "string",
+            "searchTab": "string",
+            "bestRank": "number",
+            "matchedRanks": "array",
+            "totalScanned": "number",
+            "timestamp": "string",
+            "createdAt": "timestamp",
+            "items": "array"
+          }
+        },
+        "naver_api_settings": {
+          "__schema__": {
+            "userId": "string",
+            "customerId": "string",
+            "accessLicense": "string",
+            "secretKey": "string",
+            "updatedAt": "string"
+          }
+        },
+        "relevance_customers": {
+          "__schema__": {
+            "userId": "string",
+            "blog_name": "string",
+            "author": "string",
+            "username": "string",
+            "email": "string",
+            "relevance_keyword": "string",
+            "search_keyword": "string",
+            "grade": "string",
+            "total_score": "number",
+            "category": "string",
+            "followers": "string",
+            "total_posts": "string",
+            "is_sent": "boolean",
+            "sent_date": "string",
+            "sent_email": "string",
+            "visit_date": "string",
+            "visit_dates": "array",
+            "real_name": "string",
+            "age": "string",
+            "phone": "string",
+            "memo": "string",
+            "relevance_links": "array",
+            "source": "string",
+            "createdAt": "timestamp",
+            "updatedAt": "timestamp"
+          }
+        },
+        "web_competitiveness_configs": {
+          "__schema__": {
+            "userId": "string",
+            "storeKeywords": "array",
+            "targetKeywords": "array",
+            "exposureStartDate": "string",
+            "exposureEndDate": "string",
+            "scoringPeriodDays": "number",
+            "pageSize": "number",
+            "maxPages": "number",
+            "weights": "map",
+            "gradeThresholds": "map",
+            "updatedAt": "string"
+          }
+        },
+        "web_competitiveness_snapshots": {
+          "__schema__": {
+            "userId": "string",
+            "dateKey": "string",
+            "measuredAt": "string",
+            "storeKeywords": "array",
+            "targetKeywords": "array",
+            "exposureStartDate": "string",
+            "exposureEndDate": "string",
+            "scoringPeriodDays": "number",
+            "pageSize": "number",
+            "maxPages": "number",
+            "totalAllTimeExposure": "number",
+            "allTimeByKeyword": "map",
+            "periodTotalExposure": "number",
+            "scoringWindowExposure": "number",
+            "totalTargetMatched": "number",
+            "page1TotalCount": "number",
+            "pageScore": "number",
+            "activityScore": "number",
+            "overallScore": "number",
+            "grade": "string",
+            "keywordBreakdown": "array",
+            "dailyPostsRaw": "map",
+            "createdAt": "timestamp",
+            "updatedAt": "timestamp"
+          }
+        },
+        "place_score_configs": {
+          "__schema__": {
+            "userId": "string",
+            "storePlaces": "array",
+            "targetKeywords": "array",
+            "exposureStartDate": "string",
+            "exposureEndDate": "string",
+            "maxRankScan": "number",
+            "weights": "map",
+            "gradeThresholds": "map",
+            "updatedAt": "string"
+          }
+        },
+        "place_score_snapshots": {
+          "__schema__": {
+            "userId": "string",
+            "dateKey": "string",
+            "measuredAt": "string",
+            "storePlaces": "array",
+            "targetKeywords": "array",
+            "maxRankScan": "number",
+            "storeProfiles": "array",
+            "keywordBreakdowns": "array",
+            "overallRankScore": "number",
+            "overallReviewScore": "number",
+            "overallProfileScore": "number",
+            "overallScore": "number",
+            "grade": "string",
+            "totalReviewsSum": "number",
+            "avgRating": "number",
+            "bestRank": "number",
+            "top5KeywordCount": "number",
+            "createdAt": "timestamp",
+            "updatedAt": "timestamp"
+          }
+        },
+        "gmail_outreach_cache": {
+          "__schema__": {
+            "userId": "string",
+            "sentCount": "number",
+            "repliedCount": "number",
+            "filteredOutCount": "number",
+            "lastSyncedAt": "string",
+            "threads": "array",
+            "updatedAt": "timestamp"
+          }
+        }
+      }
+    }
+  }
+}

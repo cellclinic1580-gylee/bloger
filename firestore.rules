@@ -1,0 +1,663 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidOwnerCreate() {
+      return isSignedIn() && request.resource.data.userId == request.auth.uid;
+    }
+
+    function isValidOwnerReadOrDelete() {
+      return isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    function isValidOwnerUpdate() {
+      return isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid;
+    }
+
+    match /saved_searches/{searchId} {
+      allow get: if isSignedIn() && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidOwnerCreate()
+        && incoming().keyword is string && incoming().keyword.size() <= 200
+        && incoming().results is list && incoming().results.size() <= 1000
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isValidOwnerUpdate()
+        && incoming().keyword is string && incoming().keyword.size() <= 200
+        && incoming().results is list && incoming().results.size() <= 1000
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow delete: if isValidOwnerReadOrDelete();
+    }
+
+    match /search_history/{historyId} {
+      allow get: if isSignedIn() && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidOwnerCreate()
+        && incoming().keyword is string && incoming().keyword.size() <= 200
+        && (!('results' in incoming()) || (incoming().results is list && incoming().results.size() <= 1000))
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isValidOwnerUpdate();
+      allow delete: if isValidOwnerReadOrDelete();
+    }
+
+    match /contact_history/{historyId} {
+      allow get: if isSignedIn() && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidOwnerCreate()
+        && incoming().targetEmail is string && incoming().targetEmail.size() <= 200
+        && incoming().blogId is string && incoming().blogId.size() <= 128
+        && (!('sentAt' in incoming()) || incoming().sentAt == request.time);
+      allow update: if isValidOwnerUpdate();
+      allow delete: if isValidOwnerReadOrDelete();
+    }
+
+    function isValidUserSettings(data) {
+      return data.keys().hasAll(['userId'])
+        && data.keys().hasOnly([
+          'userId',
+          'storeKeyword',
+          'storePlaceUrls',
+          'emailSubject',
+          'emailContent',
+          'senderEmail',
+          'trackedKeywords',
+          'emailTemplates',
+          'activeTemplateIdx',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128
+        && (!('storeKeyword' in data) || (data.storeKeyword is string && data.storeKeyword.size() <= 500))
+        && (!('storePlaceUrls' in data) || (data.storePlaceUrls is map && data.storePlaceUrls.size() <= 30))
+        && (!('emailSubject' in data) || (data.emailSubject is string && data.emailSubject.size() <= 500))
+        && (!('emailContent' in data) || (data.emailContent is string && data.emailContent.size() <= 20000))
+        && (!('senderEmail' in data) || (data.senderEmail is string && data.senderEmail.size() <= 200))
+        && (!('trackedKeywords' in data) || (data.trackedKeywords is list && data.trackedKeywords.size() <= 100))
+        && (!('emailTemplates' in data) || (data.emailTemplates is list && data.emailTemplates.size() <= 30))
+        && (!('activeTemplateIdx' in data) || (data.activeTemplateIdx is number && data.activeTemplateIdx >= 0 && data.activeTemplateIdx <= 30));
+    }
+
+    match /user_settings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn() && (settingId == request.auth.uid || (resource != null && existing().userId == request.auth.uid));
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(settingId)
+        && isSignedIn()
+        && settingId == request.auth.uid
+        && isValidUserSettings(incoming())
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isValidId(settingId)
+        && isSignedIn()
+        && settingId == request.auth.uid
+        && existing().userId == request.auth.uid
+        && isValidUserSettings(incoming())
+        && incoming().userId == existing().userId
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'storeKeyword',
+          'storePlaceUrls',
+          'emailSubject',
+          'emailContent',
+          'senderEmail',
+          'trackedKeywords',
+          'emailTemplates',
+          'activeTemplateIdx',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(settingId) && isSignedIn() && (settingId == request.auth.uid || existing().userId == request.auth.uid);
+    }
+
+    match /rank_snapshots/{snapshotId} {
+      allow get: if isSignedIn() && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidOwnerCreate()
+        && incoming().keyword is string && incoming().keyword.size() <= 200
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isValidOwnerUpdate();
+      allow delete: if isValidOwnerReadOrDelete();
+    }
+
+    match /naver_api_settings/{ownerUid} {
+      allow get: if isSignedIn() && ownerUid == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidOwnerCreate()
+        && ownerUid == request.auth.uid
+        && request.resource.data.customerId is string
+        && request.resource.data.customerId.size() <= 64
+        && request.resource.data.accessLicense is string
+        && request.resource.data.accessLicense.size() <= 256
+        && request.resource.data.secretKey is string
+        && request.resource.data.secretKey.size() <= 256;
+      allow update: if isValidOwnerUpdate()
+        && ownerUid == request.auth.uid
+        && request.resource.data.customerId is string
+        && request.resource.data.customerId.size() <= 64
+        && request.resource.data.accessLicense is string
+        && request.resource.data.accessLicense.size() <= 256
+        && request.resource.data.secretKey is string
+        && request.resource.data.secretKey.size() <= 256;
+      allow delete: if isSignedIn() && ownerUid == request.auth.uid;
+    }
+
+    function isValidRelevanceCustomer(data) {
+      return data.keys().hasAll([
+          'userId',
+          'blog_name',
+          'author',
+          'username',
+          'email',
+          'relevance_keyword',
+          'grade',
+          'category',
+          'followers',
+          'total_posts',
+          'is_sent',
+          'sent_date',
+          'sent_email',
+          'visit_date',
+          'source'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'blog_name',
+          'author',
+          'username',
+          'email',
+          'relevance_keyword',
+          'search_keyword',
+          'grade',
+          'total_score',
+          'category',
+          'followers',
+          'total_posts',
+          'is_sent',
+          'sent_date',
+          'sent_email',
+          'visit_date',
+          'visit_dates',
+          'real_name',
+          'age',
+          'phone',
+          'memo',
+          'relevance_links',
+          'source',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128
+        && data.blog_name is string && data.blog_name.size() <= 200
+        && data.author is string && data.author.size() <= 200
+        && data.username is string && data.username.size() <= 128
+        && data.email is string && data.email.size() <= 200
+        && data.relevance_keyword is string && data.relevance_keyword.size() <= 300
+        && (!('search_keyword' in data) || (data.search_keyword is string && data.search_keyword.size() <= 200))
+        && data.grade is string && data.grade.size() <= 32
+        && (!('total_score' in data) || (data.total_score is number && data.total_score >= 0 && data.total_score <= 100))
+        && data.category is string && data.category.size() <= 100
+        && data.followers is string && data.followers.size() <= 50
+        && data.total_posts is string && data.total_posts.size() <= 50
+        && data.is_sent is bool
+        && data.sent_date is string && data.sent_date.size() <= 64
+        && data.sent_email is string && data.sent_email.size() <= 200
+        && data.visit_date is string && data.visit_date.size() <= 64
+        && (!('visit_dates' in data) || (data.visit_dates is list && data.visit_dates.size() <= 50))
+        && (!('real_name' in data) || (data.real_name is string && data.real_name.size() <= 100))
+        && (!('age' in data) || (data.age is string && data.age.size() <= 32))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 50))
+        && (!('memo' in data) || (data.memo is string && data.memo.size() <= 1000))
+        && (!('relevance_links' in data) || (data.relevance_links is list && data.relevance_links.size() <= 20))
+        && data.source in ['auto', 'manual'];
+    }
+
+    match /relevance_customers/{customerId} {
+      allow get: if isValidId(customerId) && isSignedIn() && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(customerId)
+        && isSignedIn()
+        && isValidRelevanceCustomer(incoming())
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time)
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isValidId(customerId)
+        && isSignedIn()
+        && existing().userId == request.auth.uid
+        && isValidRelevanceCustomer(incoming())
+        && incoming().userId == existing().userId
+        && incoming().source == existing().source
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'blog_name',
+          'author',
+          'username',
+          'email',
+          'relevance_keyword',
+          'search_keyword',
+          'grade',
+          'total_score',
+          'category',
+          'followers',
+          'total_posts',
+          'is_sent',
+          'sent_date',
+          'sent_email',
+          'visit_date',
+          'visit_dates',
+          'real_name',
+          'age',
+          'phone',
+          'memo',
+          'relevance_links',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(customerId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    function isValidWebCompetitivenessConfig(data) {
+      return data.keys().hasAll([
+          'userId',
+          'storeKeywords',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'scoringPeriodDays',
+          'pageSize',
+          'maxPages',
+          'weights',
+          'gradeThresholds'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'storeKeywords',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'scoringPeriodDays',
+          'pageSize',
+          'maxPages',
+          'weights',
+          'gradeThresholds',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128
+        && data.storeKeywords is list && data.storeKeywords.size() <= 30
+        && data.targetKeywords is list && data.targetKeywords.size() <= 30
+        && data.exposureStartDate is string && data.exposureStartDate.size() <= 32
+        && data.exposureEndDate is string && data.exposureEndDate.size() <= 32
+        && data.scoringPeriodDays is number && data.scoringPeriodDays >= 0 && data.scoringPeriodDays <= 366
+        && data.pageSize is number && data.pageSize >= 5 && data.pageSize <= 50
+        && data.maxPages is number && data.maxPages >= 1 && data.maxPages <= 15
+        && data.weights is map
+        && data.gradeThresholds is map
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    match /web_competitiveness_configs/{ownerUid} {
+      allow get: if isValidId(ownerUid) && isSignedIn() && ownerUid == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidId(ownerUid)
+        && isSignedIn()
+        && ownerUid == request.auth.uid
+        && isValidWebCompetitivenessConfig(incoming());
+      allow update: if isValidId(ownerUid)
+        && isSignedIn()
+        && ownerUid == request.auth.uid
+        && existing().userId == request.auth.uid
+        && isValidWebCompetitivenessConfig(incoming())
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'storeKeywords',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'scoringPeriodDays',
+          'pageSize',
+          'maxPages',
+          'weights',
+          'gradeThresholds',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(ownerUid) && isSignedIn() && ownerUid == request.auth.uid;
+    }
+
+    function isValidWebCompetitivenessSnapshot(data) {
+      return data.keys().hasAll([
+          'userId',
+          'dateKey',
+          'measuredAt',
+          'storeKeywords',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'scoringPeriodDays',
+          'pageSize',
+          'maxPages',
+          'totalAllTimeExposure',
+          'periodTotalExposure',
+          'scoringWindowExposure',
+          'totalTargetMatched',
+          'page1TotalCount',
+          'pageScore',
+          'activityScore',
+          'overallScore',
+          'grade',
+          'keywordBreakdown',
+          'dailyPostsRaw'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'dateKey',
+          'measuredAt',
+          'storeKeywords',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'scoringPeriodDays',
+          'pageSize',
+          'maxPages',
+          'totalAllTimeExposure',
+          'allTimeByKeyword',
+          'periodTotalExposure',
+          'scoringWindowExposure',
+          'totalTargetMatched',
+          'page1TotalCount',
+          'pageScore',
+          'activityScore',
+          'overallScore',
+          'grade',
+          'keywordBreakdown',
+          'dailyPostsRaw',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128
+        && data.dateKey is string && data.dateKey.size() <= 32
+        && data.measuredAt is string && data.measuredAt.size() <= 64
+        && data.storeKeywords is list && data.storeKeywords.size() <= 30
+        && data.targetKeywords is list && data.targetKeywords.size() <= 30
+        && data.exposureStartDate is string && data.exposureStartDate.size() <= 32
+        && data.exposureEndDate is string && data.exposureEndDate.size() <= 32
+        && data.scoringPeriodDays is number && data.scoringPeriodDays >= 0 && data.scoringPeriodDays <= 366
+        && data.pageSize is number && data.pageSize >= 5 && data.pageSize <= 50
+        && data.maxPages is number && data.maxPages >= 1 && data.maxPages <= 15
+        && data.totalAllTimeExposure is number && data.totalAllTimeExposure >= 0
+        && (!('allTimeByKeyword' in data) || (data.allTimeByKeyword is map && data.allTimeByKeyword.size() <= 30))
+        && data.periodTotalExposure is number && data.periodTotalExposure >= 0
+        && data.scoringWindowExposure is number && data.scoringWindowExposure >= 0
+        && data.totalTargetMatched is number && data.totalTargetMatched >= 0
+        && data.page1TotalCount is number && data.page1TotalCount >= 0
+        && data.pageScore is number && data.pageScore >= 0 && data.pageScore <= 100
+        && data.activityScore is number && data.activityScore >= 0 && data.activityScore <= 100
+        && data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100
+        && data.grade is string && data.grade.size() <= 32
+        && data.keywordBreakdown is list && data.keywordBreakdown.size() <= 30
+        && data.dailyPostsRaw is map && data.dailyPostsRaw.size() <= 400;
+    }
+
+    match /web_competitiveness_snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && isSignedIn() && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(snapshotId)
+        && isSignedIn()
+        && isValidWebCompetitivenessSnapshot(incoming())
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time)
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isValidId(snapshotId)
+        && isSignedIn()
+        && existing().userId == request.auth.uid
+        && isValidWebCompetitivenessSnapshot(incoming())
+        && incoming().userId == existing().userId
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'dateKey',
+          'measuredAt',
+          'storeKeywords',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'scoringPeriodDays',
+          'pageSize',
+          'maxPages',
+          'totalAllTimeExposure',
+          'allTimeByKeyword',
+          'periodTotalExposure',
+          'scoringWindowExposure',
+          'totalTargetMatched',
+          'page1TotalCount',
+          'pageScore',
+          'activityScore',
+          'overallScore',
+          'grade',
+          'keywordBreakdown',
+          'dailyPostsRaw',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(snapshotId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    function isValidPlaceScoreConfig(data) {
+      return data.keys().hasAll([
+          'userId',
+          'storePlaces',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'maxRankScan',
+          'weights',
+          'gradeThresholds'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'storePlaces',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'maxRankScan',
+          'weights',
+          'gradeThresholds',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128
+        && data.storePlaces is list && data.storePlaces.size() <= 30
+        && data.targetKeywords is list && data.targetKeywords.size() <= 30
+        && data.exposureStartDate is string && data.exposureStartDate.size() <= 32
+        && data.exposureEndDate is string && data.exposureEndDate.size() <= 32
+        && data.maxRankScan is number && data.maxRankScan >= 5 && data.maxRankScan <= 30
+        && data.weights is map
+        && data.gradeThresholds is map
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    match /place_score_configs/{ownerUid} {
+      allow get: if isValidId(ownerUid) && isSignedIn() && ownerUid == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidId(ownerUid)
+        && isSignedIn()
+        && ownerUid == request.auth.uid
+        && isValidPlaceScoreConfig(incoming());
+      allow update: if isValidId(ownerUid)
+        && isSignedIn()
+        && ownerUid == request.auth.uid
+        && existing().userId == request.auth.uid
+        && isValidPlaceScoreConfig(incoming())
+        && incoming().userId == existing().userId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'storePlaces',
+          'targetKeywords',
+          'exposureStartDate',
+          'exposureEndDate',
+          'maxRankScan',
+          'weights',
+          'gradeThresholds',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(ownerUid) && isSignedIn() && ownerUid == request.auth.uid;
+    }
+
+    function isValidPlaceScoreSnapshot(data) {
+      return data.keys().hasAll([
+          'userId',
+          'dateKey',
+          'measuredAt',
+          'storePlaces',
+          'targetKeywords',
+          'maxRankScan',
+          'storeProfiles',
+          'keywordBreakdowns',
+          'overallRankScore',
+          'overallReviewScore',
+          'overallProfileScore',
+          'overallScore',
+          'grade',
+          'totalReviewsSum',
+          'top5KeywordCount'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'dateKey',
+          'measuredAt',
+          'storePlaces',
+          'targetKeywords',
+          'maxRankScan',
+          'storeProfiles',
+          'keywordBreakdowns',
+          'overallRankScore',
+          'overallReviewScore',
+          'overallProfileScore',
+          'overallScore',
+          'grade',
+          'totalReviewsSum',
+          'avgRating',
+          'bestRank',
+          'top5KeywordCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128
+        && data.dateKey is string && data.dateKey.size() <= 32
+        && data.measuredAt is string && data.measuredAt.size() <= 64
+        && data.storePlaces is list && data.storePlaces.size() <= 30
+        && data.targetKeywords is list && data.targetKeywords.size() <= 30
+        && data.maxRankScan is number && data.maxRankScan >= 5 && data.maxRankScan <= 30
+        && data.storeProfiles is list && data.storeProfiles.size() <= 30
+        && data.keywordBreakdowns is list && data.keywordBreakdowns.size() <= 200
+        && data.overallRankScore is number && data.overallRankScore >= 0 && data.overallRankScore <= 100
+        && data.overallReviewScore is number && data.overallReviewScore >= 0 && data.overallReviewScore <= 100
+        && data.overallProfileScore is number && data.overallProfileScore >= 0 && data.overallProfileScore <= 100
+        && data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100
+        && data.grade is string && data.grade.size() <= 32
+        && data.totalReviewsSum is number && data.totalReviewsSum >= 0
+        && (!('avgRating' in data) || data.avgRating == null || (data.avgRating is number && data.avgRating >= 0 && data.avgRating <= 5))
+        && (!('bestRank' in data) || data.bestRank == null || (data.bestRank is number && data.bestRank >= 1 && data.bestRank <= 100))
+        && data.top5KeywordCount is number && data.top5KeywordCount >= 0;
+    }
+
+    match /place_score_snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && isSignedIn() && (resource == null || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(snapshotId)
+        && isSignedIn()
+        && isValidPlaceScoreSnapshot(incoming())
+        && (!('createdAt' in incoming()) || incoming().createdAt == request.time)
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isValidId(snapshotId)
+        && isSignedIn()
+        && existing().userId == request.auth.uid
+        && isValidPlaceScoreSnapshot(incoming())
+        && incoming().userId == existing().userId
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'dateKey',
+          'measuredAt',
+          'storePlaces',
+          'targetKeywords',
+          'maxRankScan',
+          'storeProfiles',
+          'keywordBreakdowns',
+          'overallRankScore',
+          'overallReviewScore',
+          'overallProfileScore',
+          'overallScore',
+          'grade',
+          'totalReviewsSum',
+          'avgRating',
+          'bestRank',
+          'top5KeywordCount',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(snapshotId) && isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    function isValidGmailOutreachCache(data) {
+      return data.keys().hasAll([
+          'userId',
+          'sentCount',
+          'repliedCount',
+          'filteredOutCount',
+          'lastSyncedAt',
+          'threads'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'sentCount',
+          'repliedCount',
+          'filteredOutCount',
+          'lastSyncedAt',
+          'threads',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == request.auth.uid && data.userId.size() <= 128
+        && data.sentCount is number && data.sentCount >= 0 && data.sentCount <= 10000
+        && data.repliedCount is number && data.repliedCount >= 0 && data.repliedCount <= 10000
+        && data.filteredOutCount is number && data.filteredOutCount >= 0 && data.filteredOutCount <= 10000
+        && data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64
+        && data.threads is list && data.threads.size() <= 120;
+    }
+
+    match /gmail_outreach_cache/{ownerUid} {
+      allow get: if isValidId(ownerUid) && isSignedIn() && ownerUid == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidId(ownerUid)
+        && isSignedIn()
+        && ownerUid == request.auth.uid
+        && isValidGmailOutreachCache(incoming())
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
+      allow update: if isValidId(ownerUid)
+        && isSignedIn()
+        && ownerUid == request.auth.uid
+        && existing().userId == request.auth.uid
+        && isValidGmailOutreachCache(incoming())
+        && incoming().userId == existing().userId
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'sentCount',
+          'repliedCount',
+          'filteredOutCount',
+          'lastSyncedAt',
+          'threads',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(ownerUid) && isSignedIn() && ownerUid == request.auth.uid;
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Remix Influencer Discovery",
+  "description": "인플루언서 발굴 및 자동 DB화 파이프라인 웹 애플리케이션",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

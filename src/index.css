@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --color-brand-50: #fff5f2;
+  --color-brand-100: #ffe8e0;
+  --color-brand-200: #ffcebd;
+  --color-brand-300: #ffac8f;
+  --color-brand-400: #f97c52;
+  --color-brand-500: #ef5323;
+  --color-brand-600: #cf390f;
+  --color-brand-700: #ae2e0b;
+  --color-brand-800: #8c260c;
+  --color-brand-900: #72220f;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #ffffff;
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer utilities {
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: #ffffff;
+    border-radius: 6px;
+  }
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    background: #d4d4d8;
+    border-radius: 6px;
+    border: 2px solid #ffffff;
+  }
+  .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: #a1a1aa;
+  }
+  .custom-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: #d4d4d8 #ffffff;
+  }
+
+  .table-scrollbar-bottom::-webkit-scrollbar {
+    width: 10px;
+    height: 14px;
+  }
+  .table-scrollbar-bottom::-webkit-scrollbar-track {
+    background: #e2e8f0;
+    border-top: 1px solid #cbd5e1;
+    border-radius: 4px;
+  }
+  .table-scrollbar-bottom::-webkit-scrollbar-thumb {
+    background: #64748b;
+    border-radius: 7px;
+    border: 2px solid #e2e8f0;
+  }
+  .table-scrollbar-bottom::-webkit-scrollbar-thumb:hover {
+    background: #334155;
+  }
+  .table-scrollbar-bottom {
+    scrollbar-width: auto;
+    scrollbar-color: #64748b #e2e8f0;
+  }
+}
