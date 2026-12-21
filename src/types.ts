@@ -58,12 +58,17 @@ export interface SearchHistoryItem {
   results?: BlogResult[];
 }
 
+export type DbRowSource = 'search_history' | 'saved_search' | 'relevance_crm';
+
 export interface DbExcelRow extends BlogResult {
   id: string;
   dbDocId: string;
   search_datetime: string;
   search_keyword: string;
   created_at_raw?: any;
+  dbSource?: DbRowSource;
+  historyDocId?: string;
+  savedDocIds?: string[];
 }
 
 export interface KeywordSummary {

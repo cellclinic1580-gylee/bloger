@@ -985,10 +985,10 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
           <span className="hidden sm:inline-block h-3.5 w-px bg-slate-200" aria-hidden="true" />
 
           <div className="inline-flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-xs font-medium text-gray-600">이메일 발송</span>
+            <span className="text-xs font-medium text-gray-600">이메일 발송기록</span>
             <span className="text-sm font-bold text-emerald-700 font-mono tabular-nums">{stats.sentCount}명</span>
             <span className="text-xs text-gray-600 tabular-nums">
-              (미발송 {Math.max(0, stats.total - stats.sentCount)})
+              (미확인 {Math.max(0, stats.total - stats.sentCount)})
             </span>
           </div>
 
@@ -1095,7 +1095,7 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
             >
               <option value="ALL">발송여부 전체</option>
               <option value="SENT">발송완료</option>
-              <option value="UNSENT">미발송</option>
+              <option value="UNSENT">미확인</option>
             </select>
 
             <select
@@ -1242,9 +1242,9 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                   <th className="px-3.5 py-3 min-w-[160px] border-r border-slate-700">블로그 / 닉네임</th>
                   <th className="px-3 py-3 min-w-[110px] border-r border-slate-700">아이디</th>
                   <th className="px-3.5 py-3 min-w-[160px] border-r border-slate-700">이메일</th>
-                  <th className="px-3.5 py-3 min-w-[175px] border-r border-slate-700">
+                  <th className="px-3.5 py-3 min-w-[210px] border-r border-slate-700">
                     <div className="inline-flex items-center gap-1">
-                      <span>연관키워드(작성글)</span>
+                      <span>우리 연관 글(연관키워드검색)</span>
                       <span className="text-[10px] font-medium text-amber-300">↓최신순</span>
                     </div>
                   </th>
@@ -1252,7 +1252,7 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                   <th className="px-3 py-3 border-r border-slate-700">카테고리</th>
                   <th className="px-2.5 py-3 text-right border-r border-slate-700">이웃수</th>
                   <th className="px-2.5 py-3 text-right border-r border-slate-700">전체글</th>
-                  <th className="px-3 py-3 min-w-[165px] border-r border-slate-700">이메일 발송</th>
+                  <th className="px-3 py-3 min-w-[165px] border-r border-slate-700">이메일 발송기록</th>
                   <th className="px-3 py-3 min-w-[115px] border-r border-slate-700">이름</th>
                   <th className="px-2.5 py-3 min-w-[100px] border-r border-slate-700">나이(세대)</th>
                   <th className="px-3 py-3 min-w-[140px] border-r border-slate-700">연락처</th>
@@ -1297,28 +1297,47 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                       </td>
 
                       <td className="px-3.5 py-2.5 border-r border-slate-100">
-                        <div className="font-semibold text-slate-900 truncate max-w-[170px]" title={c.blog_name}>
-                          {c.blog_name || '-'}
-                        </div>
-                        <div className="text-xs text-gray-600 truncate max-w-[170px]" title={c.author}>
-                          {c.author || '-'}
-                        </div>
+                        {(() => {
+                          const blogLink = c.username
+                            ? `https://blog.naver.com/${encodeURIComponent(c.username)}`
+                            : c.relevance_links?.[0]?.link || '';
+                          if (!blogLink) {
+                            return (
+                              <>
+                                <div className="font-semibold text-slate-900 truncate max-w-[170px]" title={c.blog_name}>
+                                  {c.blog_name || '-'}
+                                </div>
+                                <div className="text-xs text-gray-600 truncate max-w-[170px]" title={c.author}>
+                                  {c.author || '-'}
+                                </div>
+                              </>
+                            );
+                          }
+                          return (
+                            <a
+                              href={blogLink}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex flex-col group cursor-pointer"
+                              title={`${c.blog_name || c.author || '블로그'} 바로가기 (${blogLink})`}
+                            >
+                              <span className="font-semibold text-slate-900 group-hover:text-brand-600 group-hover:underline truncate max-w-[170px] flex items-center gap-1 transition-colors">
+                                <span className="truncate">{c.blog_name || '-'}</span>
+                                <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-brand-600 shrink-0 transition-colors" />
+                              </span>
+                              <span
+                                className="text-xs text-gray-600 group-hover:text-slate-800 truncate max-w-[170px] transition-colors"
+                                title={c.author}
+                              >
+                                {c.author || '-'}
+                              </span>
+                            </a>
+                          );
+                        })()}
                       </td>
 
                       <td className="px-3 py-2.5 font-mono text-slate-700 border-r border-slate-100">
-                        {c.username ? (
-                          <a
-                            href={`https://blog.naver.com/${c.username}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-slate-700 hover:text-brand-600 hover:underline"
-                          >
-                            <span>{c.username}</span>
-                            <ExternalLink className="w-3 h-3 text-slate-400" />
-                          </a>
-                        ) : (
-                          '-'
-                        )}
+                        {c.username || '-'}
                       </td>
 
                       <td className="px-3.5 py-2.5 font-mono text-slate-700 border-r border-slate-100">
@@ -1404,7 +1423,7 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                             <span>발송완료</span>
                           </div>
                         ) : (
-                          <span className="text-gray-600">미발송</span>
+                          <span className="text-gray-600">미확인</span>
                         )}
                       </td>
 
@@ -1777,7 +1796,7 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1 flex items-center gap-1.5">
                     <Mail className="w-3.5 h-3.5 text-slate-400" />
-                    <span>이메일 발송여부</span>
+                    <span>이메일 발송기록</span>
                   </label>
                   <label
                     className={`h-9 px-3 border rounded-lg flex items-center gap-2 text-xs ${
@@ -1804,7 +1823,7 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                       }}
                       className="rounded cursor-pointer disabled:cursor-not-allowed"
                     />
-                    <span>{formState.is_sent ? '발송완료' : '미발송'}</span>
+                    <span>{formState.is_sent ? '발송완료' : '미확인'}</span>
                   </label>
                 </div>
 

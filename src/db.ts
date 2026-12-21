@@ -146,6 +146,9 @@ export interface SavedSearch {
   keyword: string;
   createdAt: any;
   results: BlogResult[];
+  sourceType?: 'search_history' | 'saved_search' | 'relevance_crm';
+  historyDocId?: string;
+  savedDocIds?: string[];
 }
 
 export const saveSearchResult = async (userId: string, keyword: string, results: BlogResult[]) => {
@@ -390,6 +393,34 @@ export const clearAllSearchHistoryFromDb = async (userId: string) => {
     await Promise.all(promises);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+};
+
+export const deleteRowFromHistoryDoc = async (docId: string, itemUrlOrUsername: string) => {
+  const path = `search_history/${docId}`;
+  try {
+    const docRef = doc(db, 'search_history', docId);
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      const updatedResults = (data.results || []).filter(
+        (r: BlogResult) => r.url !== itemUrlOrUsername && r.username !== itemUrlOrUsername
+      );
+      if (updatedResults.length === 0) {
+        await deleteDoc(docRef);
+      } else {
+        await setDoc(
+          docRef,
+          sanitizeForFirestore({
+            ...data,
+            results: updatedResults,
+            resultsCount: updatedResults.length
+          })
+        );
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 };
 

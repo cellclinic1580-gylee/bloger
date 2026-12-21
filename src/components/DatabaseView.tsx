@@ -22,6 +22,8 @@ interface DatabaseViewProps {
   isLoadingSearches: boolean;
   dbViewMode: 'excel' | 'grouped';
   setDbViewMode: (mode: 'excel' | 'grouped') => void;
+  dbSourceFilter: 'ALL' | 'SEARCH' | 'CRM';
+  setDbSourceFilter: (val: 'ALL' | 'SEARCH' | 'CRM') => void;
   dbSearchFilter: string;
   setDbSearchFilter: (val: string) => void;
   dbGradeFilter: 'ALL' | 'S' | 'A' | 'B' | 'C';
@@ -49,6 +51,8 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
   isLoadingSearches,
   dbViewMode,
   setDbViewMode,
+  dbSourceFilter,
+  setDbSourceFilter,
   dbSearchFilter,
   setDbSearchFilter,
   dbGradeFilter,
@@ -88,6 +92,9 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
     }
     return str;
   };
+  const searchRowsCount = allDbRows.filter((r) => r.dbSource !== 'relevance_crm').length;
+  const crmRowsCount = allDbRows.filter((r) => r.dbSource === 'relevance_crm').length;
+
   return (
     <div className="space-y-4">
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -96,7 +103,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
           <div>
             <h2 className="text-lg font-bold text-slate-900">데이터전체보기</h2>
             <p className="text-[13px] text-gray-600 mt-0.5 tabular-nums">
-              총 {allDbRows.length}행 · {savedSearchesList.length}개 세션 · S등급{' '}
+              총 {allDbRows.length}행 (검사 기록 {searchRowsCount} · 매장방문 블로거 {crmRowsCount}) · S등급{' '}
               {allDbRows.filter((r) => (r.grade || '').startsWith('S')).length}건 · A등급{' '}
               {allDbRows.filter((r) => (r.grade || '').startsWith('A')).length}건
             </p>
@@ -147,6 +154,27 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-neutral-100 rounded-lg text-xs">
+              {(
+                [
+                  { key: 'ALL', label: `전체 (${allDbRows.length})` },
+                  { key: 'SEARCH', label: `검사 기록 (${searchRowsCount})` },
+                  { key: 'CRM', label: `매장방문 블로거 (${crmRowsCount})` }
+                ] as const
+              ).map((src) => (
+                <button
+                  key={src.key}
+                  type="button"
+                  onClick={() => setDbSourceFilter(src.key)}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    dbSourceFilter === src.key ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {src.label}
+                </button>
+              ))}
             </div>
 
             <div className="flex items-center gap-1 p-1 bg-neutral-100 rounded-lg text-xs">
@@ -237,6 +265,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                     />
                   </th>
                   <th className="px-2.5 py-3 text-center w-12 border-r border-slate-700 font-mono text-slate-300">행</th>
+                  <th className="px-2.5 py-3 text-center w-20 border-r border-slate-700">구분</th>
                   <th className="px-3 py-3 border-r border-slate-700 min-w-[155px]">검색일시</th>
                   <th className="px-3 py-3 border-r border-slate-700 min-w-[130px]">검색 키워드</th>
                   <th className="px-2.5 py-3 text-center w-12 border-r border-slate-700">순위</th>
@@ -257,7 +286,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                   <th className="px-3 py-3 border-r border-slate-700">업데이트일</th>
                   <th className="px-3 py-3 text-center border-r border-slate-700">링크</th>
                   <th className="px-3 py-3 border-r border-slate-700">발송 이메일</th>
-                  <th className="px-2.5 py-3 text-center border-r border-slate-700">발송여부</th>
+                  <th className="px-2.5 py-3 text-center border-r border-slate-700">이메일 발송기록</th>
                   <th className="px-3 py-3 border-r border-slate-700">발송일자</th>
                   <th className="px-3 py-3 text-center sticky right-0 bg-slate-800 z-10">삭제</th>
                 </tr>
@@ -280,6 +309,17 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                       </td>
                       <td className="px-2.5 py-2.5 text-center font-mono tabular-nums text-gray-600 border-r border-slate-100">
                         {idx + 2}
+                      </td>
+                      <td className="px-2.5 py-2.5 text-center border-r border-slate-100">
+                        {row.dbSource === 'relevance_crm' ? (
+                          <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded">
+                            매장블로거
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-brand-700 bg-brand-50 px-1.5 py-0.5 rounded">
+                            검사기록
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-2.5 font-mono tabular-nums text-gray-600 border-r border-slate-100">
                         {row.search_datetime}
@@ -410,7 +450,7 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                         {row.is_sent ? (
                           <span className="text-emerald-700 font-semibold">발송완료</span>
                         ) : (
-                          <span className="text-gray-600">미발송</span>
+                          <span className="text-gray-600">미확인</span>
                         )}
                       </td>
                       <td className="px-3 py-2.5 font-mono tabular-nums text-gray-600 border-r border-slate-100">
@@ -440,7 +480,18 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                 className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-neutral-50 transition-colors"
               >
                 <div className="min-w-0">
-                  <div className="font-semibold text-sm text-slate-900 truncate">{search.keyword}</div>
+                  <div className="font-semibold text-sm text-slate-900 truncate flex items-center gap-2">
+                    <span className="truncate">{search.keyword}</span>
+                    {search.sourceType === 'relevance_crm' ? (
+                      <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded shrink-0">
+                        매장방문 블로거
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-brand-700 bg-brand-50 px-1.5 py-0.5 rounded shrink-0">
+                        검사 기록
+                      </span>
+                    )}
+                  </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[13px] text-gray-600 tabular-nums">
                     <span>저장일시: {formatDateTime(search.createdAt)}</span>
                     <span aria-hidden="true">·</span>
@@ -459,8 +510,9 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                         ...r,
                         id: `${search.id}_${idx}`,
                         dbDocId: search.id || '',
-                        search_datetime: formatDateTime(search.createdAt),
-                        search_keyword: search.keyword
+                        dbSource: search.sourceType || 'search_history',
+                        search_datetime: (r as DbExcelRow).search_datetime || formatDateTime(search.createdAt),
+                        search_keyword: (r as DbExcelRow).search_keyword || search.keyword
                       }));
                       onExportDbExcel(customRows);
                     }}
@@ -476,14 +528,16 @@ export const DatabaseView: React.FC<DatabaseViewProps> = ({
                   >
                     작업실로 불러오기
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => search.id && onDeleteSavedSearch(search.id)}
-                    className="h-8 w-8 inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
-                    title="이 회차 전체 삭제"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {search.sourceType !== 'relevance_crm' && (
+                    <button
+                      type="button"
+                      onClick={() => search.id && onDeleteSavedSearch(search.id)}
+                      className="h-8 w-8 inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                      title="이 회차 전체 삭제 (이전 기록에서도 함께 삭제)"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
