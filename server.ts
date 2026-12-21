@@ -591,10 +591,13 @@ app.post('/api/check-relevance', async (req, res) => {
         if (!hasKeyword) continue;
 
         matchedKeywordSet.add(kw);
+        const postDate = normalizeNaverPostDate(item.addDate);
         if (!visitedUrls.has(postUrl)) {
           visitedUrls.add(postUrl);
-          const postDate = normalizeNaverPostDate(item.addDate);
           links.push(postDate ? { title, link: postUrl, postDate } : { title, link: postUrl });
+        } else if (postDate) {
+          const existing = links.find((l) => l.link === postUrl);
+          if (existing && !existing.postDate) existing.postDate = postDate;
         }
       }
     };
@@ -657,10 +660,13 @@ app.post('/api/check-relevance', async (req, res) => {
             if (matchedKws.length > 0) {
               matchedKws.forEach((k) => matchedKeywordSet.add(k));
               const postUrl = `https://blog.naver.com/${blogId}/${p.logNo}`;
+              const postDate = normalizeNaverPostDate(p.addDate);
               if (!visitedUrls.has(postUrl)) {
                 visitedUrls.add(postUrl);
-                const postDate = normalizeNaverPostDate(p.addDate);
                 links.push(postDate ? { title, link: postUrl, postDate } : { title, link: postUrl });
+              } else if (postDate) {
+                const existing = links.find((l) => l.link === postUrl);
+                if (existing && !existing.postDate) existing.postDate = postDate;
               }
             }
           }
@@ -2813,6 +2819,120 @@ app.post('/api/lookup-blogger-from-input', async (req, res) => {
   } catch (error: any) {
     console.error('Lookup Blogger From Input Error:', error?.message || error);
     res.status(500).json({ error: error?.message || '블로거 정보 조회 중 오류가 발생했습니다.' });
+  }
+});
+
+app.post('/api/resolve-post-dates', async (req, res) => {
+  try {
+    const rawLinks = Array.isArray(req.body?.links) ? req.body.links : [];
+    const uniqueLinks: string[] = Array.from(
+      new Set<string>(
+        rawLinks
+          .map((u: unknown) => (typeof u === 'string' ? u.trim() : ''))
+          .filter((u: string): u is string => /^https?:\/\//i.test(u))
+      )
+    ).slice(0, 30);
+
+    const isAllowedNaverHost = (hostname: string): boolean => {
+      const h = hostname.toLowerCase();
+      return (
+        h === 'blog.naver.com' ||
+        h === 'm.blog.naver.com' ||
+        h === 'naver.me' ||
+        h.endsWith('.blog.me')
+      );
+    };
+
+    const formatKstYmd = (ms: number): string => {
+      if (!Number.isFinite(ms) || ms <= 0) return '';
+      const kst = new Date(ms + 9 * 60 * 60 * 1000);
+      if (Number.isNaN(kst.getTime())) return '';
+      return kst.toISOString().slice(0, 10);
+    };
+
+    const parseDateText = (raw: string): string => {
+      const str = String(raw || '').trim();
+      if (!str) return '';
+      const ymd = str.match(/(\d{4})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})/);
+      if (ymd) {
+        return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+      }
+      if (/방금|분\s*전|시간\s*전|오늘/.test(str)) return formatKstYmd(Date.now());
+      if (/어제/.test(str)) return formatKstYmd(Date.now() - 24 * 60 * 60 * 1000);
+      return '';
+    };
+
+    const toMobileNaverPostUrl = (rawUrl: string): string | null => {
+      try {
+        const parsed = new URL(rawUrl);
+        if (!isAllowedNaverHost(parsed.hostname)) return null;
+        if (parsed.hostname.toLowerCase() === 'naver.me' || parsed.hostname.toLowerCase().endsWith('.blog.me')) {
+          return parsed.toString();
+        }
+        const qBlogId = parsed.searchParams.get('blogId');
+        const qLogNo = parsed.searchParams.get('logNo');
+        if (qBlogId && qLogNo && /^\d{6,}$/.test(qLogNo)) {
+          return `https://m.blog.naver.com/${encodeURIComponent(qBlogId)}/${qLogNo}`;
+        }
+        const pathParts = parsed.pathname.split('/').filter(Boolean);
+        if (pathParts.length >= 2 && /^\d{6,}$/.test(pathParts[1])) {
+          return `https://m.blog.naver.com/${encodeURIComponent(pathParts[0])}/${pathParts[1]}`;
+        }
+        return parsed.toString();
+      } catch {
+        return null;
+      }
+    };
+
+    const dates: Record<string, string> = {};
+    const batchSize = 5;
+    for (let i = 0; i < uniqueLinks.length; i += batchSize) {
+      const batch = uniqueLinks.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (origUrl) => {
+          const targetUrl = toMobileNaverPostUrl(origUrl);
+          if (!targetUrl) return;
+          try {
+            const response = await axios.get(targetUrl, {
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15',
+                'Accept-Language': 'ko-KR,ko;q=0.9'
+              },
+              timeout: 4500,
+              maxRedirects: 3
+            });
+            const html = String(response.data || '');
+            const $ = cheerio.load(html);
+            const candidates = [
+              $('.blog_date').first().text(),
+              $('.se_publishDate').first().text(),
+              $('.se_date').first().text(),
+              $('span.date').first().text(),
+              $('p.date').first().text(),
+              $('meta[property="article:published_time"]').attr('content') || '',
+              html.match(/"addDate"\s*:\s*"([^"]+)"/)?.[1] || ''
+            ];
+            for (const cand of candidates) {
+              const ymd = parseDateText(cand);
+              if (ymd) {
+                dates[origUrl] = ymd;
+                break;
+              }
+            }
+          } catch {
+            // Skip unreachable or private posts
+          }
+        })
+      );
+      if (i + batchSize < uniqueLinks.length) {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+
+    res.json({ dates });
+  } catch (error: any) {
+    console.error('Resolve Post Dates Error:', error?.message || error);
+    res.status(500).json({ error: error?.message || '작성글 날짜 조회 중 오류가 발생했습니다.' });
   }
 });
 

@@ -6,12 +6,11 @@ import {
   Download,
   Trash2,
   Edit3,
+  Check,
   X,
   ExternalLink,
   CheckCircle2,
   Calendar,
-  ChevronLeft,
-  ChevronRight,
   Mail,
   Send,
   Loader2,
@@ -20,15 +19,23 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import axios from 'axios';
-import { RelevanceCustomer } from '../types';
+import { RelevanceCustomer, DbExcelRow, SearchHistoryItem } from '../types';
 import { ContactHistory } from '../db';
-import { getCustomerSendSummary, CustomerSendSummary } from '../utils/contactSendHistory';
+import type { OutreachThreadSummary } from '../gmailOutreach';
+import {
+  buildSendHistoryIndex,
+  getCustomerSendSummaryFromIndex,
+  CustomerSendSummary
+} from '../utils/contactSendHistory';
 import { AGE_GROUP_OPTIONS } from '../utils/crmSpreadsheetImport';
 import { CrmSheetImportModal } from './CrmSheetImportModal';
 
 interface RelevanceCrmViewProps {
   customers: RelevanceCustomer[];
   contactHistoryRecords?: ContactHistory[];
+  outreachThreads?: OutreachThreadSummary[];
+  dbRows?: DbExcelRow[];
+  searchHistory?: SearchHistoryItem[];
   storeKeyword: string;
   dbRowCount: number;
   isScanningDb: boolean;
@@ -75,14 +82,11 @@ const getCustomerVisitDates = (customer: Pick<RelevanceCustomer, 'visit_date' | 
   return Array.from(new Set(raw.map((d) => String(d || '').trim()).filter(Boolean))).sort();
 };
 
-const formatYmd = (year: number, monthZeroBased: number, day: number): string =>
-  `${year}-${String(monthZeroBased + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-
 const extractNaverLogNo = (link?: string): number => {
   if (!link) return 0;
   const queryMatch = link.match(/[?&]logNo=(\d{6,})/i);
   if (queryMatch) return Number(queryMatch[1]) || 0;
-  const pathMatch = link.match(/\/(\d{6,})(?:[?#]|$)/);
+  const pathMatch = link.match(/\/(\d{6,})(?:\/|[?#]|$)/);
   if (pathMatch) return Number(pathMatch[1]) || 0;
   return 0;
 };
@@ -98,6 +102,55 @@ const parsePostDateMs = (postDate?: string): number => {
   return Number.isFinite(ms) ? ms : 0;
 };
 
+const formatUtcYmd = (ms: number): string => {
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+};
+
+const NAVER_LOGNO_ANCHORS: ReadonlyArray<[number, number]> = [
+  [10163362268, Date.UTC(2013, 2, 15)],
+  [220427347641, Date.UTC(2015, 6, 21)],
+  [220935522560, Date.UTC(2017, 1, 14)],
+  [221579914408, Date.UTC(2019, 6, 7)],
+  [223885415384, Date.UTC(2025, 5, 1)],
+  [224154743548, Date.UTC(2026, 0, 21)],
+  [224373769928, Date.UTC(2026, 7, 10)],
+  [224460856409, Date.UTC(2026, 10, 1)],
+  [224514165361, Date.UTC(2026, 11, 13)]
+];
+
+const estimateMsFromNaverLogNo = (logNo: number): number => {
+  if (!Number.isFinite(logNo) || logNo <= 0) return 0;
+  const first = NAVER_LOGNO_ANCHORS[0];
+  if (logNo <= first[0]) return first[1];
+  for (let i = 0; i < NAVER_LOGNO_ANCHORS.length - 1; i++) {
+    const [x0, t0] = NAVER_LOGNO_ANCHORS[i];
+    const [x1, t1] = NAVER_LOGNO_ANCHORS[i + 1];
+    if (logNo <= x1) {
+      const ratio = (logNo - x0) / (x1 - x0);
+      return Math.round(t0 + ratio * (t1 - t0));
+    }
+  }
+  const [xPrev, tPrev] = NAVER_LOGNO_ANCHORS[NAVER_LOGNO_ANCHORS.length - 2];
+  const [xLast, tLast] = NAVER_LOGNO_ANCHORS[NAVER_LOGNO_ANCHORS.length - 1];
+  const slope = (tLast - tPrev) / (xLast - xPrev);
+  return Math.round(tLast + (logNo - xLast) * slope);
+};
+
+const getLinkSortMeta = (
+  l: { link?: string; postDate?: string } | undefined,
+  resolvedDates: Record<string, string>
+) => {
+  const rawDate = (l?.postDate && l.postDate.trim()) || (l?.link ? resolvedDates[l.link] : '') || '';
+  const exactMs = parsePostDateMs(rawDate);
+  const logNo = extractNaverLogNo(l?.link);
+  const effectiveMs = exactMs > 0 ? exactMs : estimateMsFromNaverLogNo(logNo);
+  const exactDate = exactMs > 0 ? formatUtcYmd(exactMs) : '';
+  return { effectiveMs, exactMs, exactDate, logNo };
+};
+
 const toFirestoreMs = (raw?: any): number => {
   if (!raw) return 0;
   if (typeof raw === 'number') return raw;
@@ -107,22 +160,41 @@ const toFirestoreMs = (raw?: any): number => {
   return Number.isFinite(ms) ? ms : 0;
 };
 
-const getCustomerLatestPostRank = (c: RelevanceCustomer) => {
-  let postDateMs = 0;
+const getCustomerLatestPostRank = (
+  c: RelevanceCustomer,
+  resolvedDates: Record<string, string>
+) => {
+  const links = Array.isArray(c.relevance_links) ? c.relevance_links : [];
+  let effectiveMs = 0;
+  let exactMs = 0;
+  let exactDate = '';
   let logNo = 0;
-  for (const l of c.relevance_links || []) {
-    const dMs = parsePostDateMs(l?.postDate);
-    if (dMs > postDateMs) postDateMs = dMs;
-    const ln = extractNaverLogNo(l?.link);
-    if (ln > logNo) logNo = ln;
+
+  for (const l of links) {
+    const meta = getLinkSortMeta(l, resolvedDates);
+    if (meta.effectiveMs > effectiveMs) effectiveMs = meta.effectiveMs;
+    if (meta.exactMs > exactMs) {
+      exactMs = meta.exactMs;
+      exactDate = meta.exactDate;
+    }
+    if (meta.logNo > logNo) logNo = meta.logNo;
   }
-  const fallbackMs = toFirestoreMs(c.updatedAt || c.createdAt);
-  return { postDateMs, logNo, fallbackMs };
+
+  return {
+    hasLinks: links.length > 0 ? 1 : 0,
+    effectiveMs,
+    exactDate,
+    logNo,
+    fallbackMs: toFirestoreMs(c.updatedAt || c.createdAt)
+  };
 };
 
 export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
   customers,
   contactHistoryRecords = [],
+  outreachThreads = [],
+  dbRows = [],
+  searchHistory = [],
   storeKeyword,
   dbRowCount,
   isScanningDb,
@@ -157,18 +229,25 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
   const [bloggerLookupInput, setBloggerLookupInput] = useState('');
   const [isLookingUpBlogger, setIsLookingUpBlogger] = useState(false);
   const [lookupStatus, setLookupStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
-  const [visitCalendarTarget, setVisitCalendarTarget] = useState<{
-    customer: RelevanceCustomer;
-    rowKey: string;
-    top: number;
-    left: number;
-    year: number;
-    month: number;
-  } | null>(null);
   const [modalVisitInput, setModalVisitInput] = useState('');
-  const [inlinePersonalDrafts, setInlinePersonalDrafts] = useState<
-    Record<string, Partial<Record<'real_name' | 'age' | 'phone' | 'memo', string>>>
-  >({});
+  const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
+  const [inlineEditDraft, setInlineEditDraft] = useState<{
+    real_name: string;
+    age: string;
+    phone: string;
+    memo: string;
+    visit_dates: string[];
+  }>({
+    real_name: '',
+    age: '',
+    phone: '',
+    memo: '',
+    visit_dates: []
+  });
+  const [isInlineSaving, setIsInlineSaving] = useState(false);
+  const [resolvedPostDates, setResolvedPostDates] = useState<Record<string, string>>({});
+  const attemptedDateLinksRef = useRef<Set<string>>(new Set());
+  const isResolvingDatesRef = useRef(false);
 
   const isAutoLocked = Boolean(editingCustomer && editingCustomer.source === 'auto');
 
@@ -197,13 +276,27 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
     source: 'manual'
   });
 
+  const sendHistoryIndex = useMemo(
+    () =>
+      buildSendHistoryIndex(
+        contactHistoryRecords,
+        {
+          outreachThreads,
+          dbRows,
+          searchHistory
+        },
+        formatDateTime
+      ),
+    [contactHistoryRecords, outreachThreads, dbRows, searchHistory, formatDateTime]
+  );
+
   const sendSummaryByCustomer = useMemo(() => {
     const map = new Map<RelevanceCustomer, CustomerSendSummary>();
     customers.forEach((c) => {
-      map.set(c, getCustomerSendSummary(c, contactHistoryRecords, formatDateTime));
+      map.set(c, getCustomerSendSummaryFromIndex(c, sendHistoryIndex));
     });
     return map;
-  }, [customers, contactHistoryRecords, formatDateTime]);
+  }, [customers, sendHistoryIndex]);
 
   const knownKeywordNormsRef = useRef<Set<string>>(new Set());
 
@@ -313,6 +406,104 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
     });
   }, [customers, keywordFilterOptions.length, selectedKeywords]);
 
+  useEffect(() => {
+    if (isResolvingDatesRef.current) return;
+    const missingLinks: string[] = [];
+    for (const c of customers) {
+      for (const l of c.relevance_links || []) {
+        const url = String(l?.link || '').trim();
+        if (!url || !/^https?:\/\//i.test(url)) continue;
+        if (parsePostDateMs(l.postDate) > 0) continue;
+        if (resolvedPostDates[url] || attemptedDateLinksRef.current.has(url)) continue;
+        missingLinks.push(url);
+      }
+    }
+    if (missingLinks.length === 0) return;
+
+    const batchUrls = Array.from(new Set(missingLinks)).slice(0, 30);
+    batchUrls.forEach((u) => attemptedDateLinksRef.current.add(u));
+
+    let cancelled = false;
+    isResolvingDatesRef.current = true;
+    (async () => {
+      try {
+        const res = await axios.post('/api/resolve-post-dates', { links: batchUrls });
+        const datesMap: Record<string, string> = res.data?.dates || {};
+        if (cancelled) return;
+        const resolvedEntries = Object.entries(datesMap).filter(([, v]) => Boolean(v));
+        if (resolvedEntries.length > 0) {
+          setResolvedPostDates((prev) => ({ ...prev, ...datesMap }));
+
+          // Persist backfilled dates to Firestore so future loads sort immediately with exact dates
+          const customersToPersist = customers.filter(
+            (c) =>
+              Boolean(c.id) &&
+              (c.relevance_links || []).some((l) => !parsePostDateMs(l.postDate) && Boolean(datesMap[l.link]))
+          );
+          for (const cust of customersToPersist) {
+            if (cancelled || !cust.id) break;
+            const nextLinks = (cust.relevance_links || [])
+              .map((l) =>
+                !parsePostDateMs(l.postDate) && datesMap[l.link]
+                  ? { ...l, postDate: datesMap[l.link] }
+                  : l
+              )
+              .sort((a, b) => {
+                const aMeta = getLinkSortMeta(a, datesMap);
+                const bMeta = getLinkSortMeta(b, datesMap);
+                return bMeta.effectiveMs - aMeta.effectiveMs || bMeta.logNo - aMeta.logNo;
+              });
+            const visitDates = getCustomerVisitDates(cust);
+            try {
+              await onUpdateCustomer(cust.id, {
+                blog_name: cust.blog_name,
+                author: cust.author,
+                username: cust.username,
+                email: cust.email,
+                relevance_keyword: cust.relevance_keyword,
+                search_keyword: cust.search_keyword || '',
+                grade: cust.grade,
+                total_score: cust.total_score || 0,
+                category: cust.category,
+                followers: cust.followers,
+                total_posts: cust.total_posts,
+                is_sent: cust.is_sent,
+                sent_date: cust.sent_date,
+                sent_email: cust.sent_email,
+                visit_date: visitDates[visitDates.length - 1] || '',
+                visit_dates: visitDates,
+                real_name: cust.real_name || '',
+                age: cust.age || '',
+                phone: cust.phone || '',
+                memo: cust.memo || '',
+                relevance_links: nextLinks,
+                source: cust.source
+              });
+            } catch {
+              // Ignore silent background backfill save errors
+            }
+          }
+        }
+      } catch {
+        // Ignore silent background date fetch errors
+      } finally {
+        isResolvingDatesRef.current = false;
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [customers, resolvedPostDates, onUpdateCustomer]);
+
+  const latestPostRankByCustomer = useMemo(() => {
+    const map = new Map<RelevanceCustomer, ReturnType<typeof getCustomerLatestPostRank>>();
+    for (const c of customers) {
+      map.set(c, getCustomerLatestPostRank(c, resolvedPostDates));
+    }
+    return map;
+  }, [customers, resolvedPostDates]);
+
   const filteredCustomers = useMemo(() => {
     const list = keywordFilteredCustomers.filter((c) => {
       const sendInfo = sendSummaryByCustomer.get(c) || { sentCount: c.is_sent ? 1 : 0, sentDates: c.sent_date ? [c.sent_date] : [] };
@@ -347,23 +538,29 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
     });
 
     return list.slice().sort((a, b) => {
-      const aRank = getCustomerLatestPostRank(a);
-      const bRank = getCustomerLatestPostRank(b);
-      if (aRank.postDateMs > 0 && bRank.postDateMs > 0 && aRank.postDateMs !== bRank.postDateMs) {
-        return bRank.postDateMs - aRank.postDateMs;
+      const aRank = latestPostRankByCustomer.get(a) || getCustomerLatestPostRank(a, resolvedPostDates);
+      const bRank = latestPostRankByCustomer.get(b) || getCustomerLatestPostRank(b, resolvedPostDates);
+      if (aRank.hasLinks !== bRank.hasLinks) {
+        return bRank.hasLinks - aRank.hasLinks;
       }
-      if (aRank.logNo > 0 && bRank.logNo > 0 && aRank.logNo !== bRank.logNo) {
-        return bRank.logNo - aRank.logNo;
-      }
-      if (aRank.postDateMs !== bRank.postDateMs) {
-        return bRank.postDateMs - aRank.postDateMs;
+      if (aRank.effectiveMs !== bRank.effectiveMs) {
+        return bRank.effectiveMs - aRank.effectiveMs;
       }
       if (aRank.logNo !== bRank.logNo) {
         return bRank.logNo - aRank.logNo;
       }
       return bRank.fallbackMs - aRank.fallbackMs;
     });
-  }, [keywordFilteredCustomers, sendSummaryByCustomer, gradeFilter, sentFilter, visitFilter, searchQuery]);
+  }, [
+    keywordFilteredCustomers,
+    sendSummaryByCustomer,
+    latestPostRankByCustomer,
+    resolvedPostDates,
+    gradeFilter,
+    sentFilter,
+    visitFilter,
+    searchQuery
+  ]);
 
   const stats = useMemo(() => {
     const total = keywordFilteredCustomers.length;
@@ -407,41 +604,6 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
       memo: '',
       relevance_links: [],
       source: 'manual'
-    });
-    setIsModalOpen(true);
-  };
-
-  const openEditModal = (customer: RelevanceCustomer) => {
-    const visitDates = getCustomerVisitDates(customer);
-    setEditingCustomer(customer);
-    setFormError('');
-    setBloggerLookupInput(customer.username ? `https://blog.naver.com/${customer.username}` : '');
-    setIsLookingUpBlogger(false);
-    setLookupStatus(null);
-    setModalVisitInput('');
-    setFormState({
-      blog_name: customer.blog_name || '',
-      author: customer.author || '',
-      username: customer.username || '',
-      email: customer.email || '',
-      relevance_keyword: customer.relevance_keyword || '',
-      search_keyword: customer.search_keyword || '',
-      grade: customer.grade || 'B등급',
-      total_score: customer.total_score || 0,
-      category: customer.category || '',
-      followers: customer.followers || '0',
-      total_posts: customer.total_posts || '0',
-      is_sent: Boolean(customer.is_sent),
-      sent_date: customer.sent_date || '',
-      sent_email: customer.sent_email || '',
-      visit_date: visitDates[visitDates.length - 1] || '',
-      visit_dates: visitDates,
-      real_name: customer.real_name || '',
-      age: customer.age || '',
-      phone: customer.phone || '',
-      memo: customer.memo || '',
-      relevance_links: customer.relevance_links || [],
-      source: customer.source || 'manual'
     });
     setIsModalOpen(true);
   };
@@ -647,9 +809,35 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
     }
   };
 
-  const updateCustomerVisitDates = async (customer: RelevanceCustomer, nextDates: string[]) => {
-    if (!customer.id) return;
-    const normalized = Array.from(new Set(nextDates.map((d) => d.trim()).filter(Boolean))).sort();
+  const startInlineEdit = (customer: RelevanceCustomer, rowKey: string) => {
+    setEditingRowKey(rowKey);
+    setInlineEditDraft({
+      real_name: customer.real_name || '',
+      age: customer.age || '',
+      phone: customer.phone || '',
+      memo: customer.memo || '',
+      visit_dates: getCustomerVisitDates(customer)
+    });
+  };
+
+  const cancelInlineEdit = () => {
+    setEditingRowKey(null);
+    setInlineEditDraft({
+      real_name: '',
+      age: '',
+      phone: '',
+      memo: '',
+      visit_dates: []
+    });
+  };
+
+  const handleSaveInlineRow = async (customer: RelevanceCustomer) => {
+    if (!customer.id || isInlineSaving) return;
+    const normalizedDates = Array.from(
+      new Set((inlineEditDraft.visit_dates || []).map((d) => d.trim()).filter(Boolean))
+    ).sort();
+
+    setIsInlineSaving(true);
     try {
       await onUpdateCustomer(customer.id, {
         blog_name: customer.blog_name,
@@ -666,184 +854,21 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
         is_sent: customer.is_sent,
         sent_date: customer.sent_date,
         sent_email: customer.sent_email,
-        visit_date: normalized[normalized.length - 1] || '',
-        visit_dates: normalized,
-        real_name: customer.real_name || '',
-        age: customer.age || '',
-        phone: customer.phone || '',
-        memo: customer.memo || '',
+        visit_date: normalizedDates[normalizedDates.length - 1] || '',
+        visit_dates: normalizedDates,
+        real_name: inlineEditDraft.real_name.trim(),
+        age: inlineEditDraft.age.trim(),
+        phone: inlineEditDraft.phone.trim(),
+        memo: inlineEditDraft.memo.trim(),
         relevance_links: customer.relevance_links || [],
         source: customer.source
       });
+      cancelInlineEdit();
     } catch (err) {
-      console.error('Inline visit dates update error:', err);
+      console.error('Inline row save error:', err);
+    } finally {
+      setIsInlineSaving(false);
     }
-  };
-
-  const handleSaveInlinePersonalField = async (
-    customer: RelevanceCustomer,
-    rowKey: string,
-    field: 'real_name' | 'age' | 'phone' | 'memo'
-  ) => {
-    const draftMap = inlinePersonalDrafts[rowKey];
-    if (!draftMap || draftMap[field] === undefined) return;
-    const nextValue = draftMap[field]!.trim();
-    const prevValue = String(customer[field] || '').trim();
-
-    setInlinePersonalDrafts((prev) => {
-      const currentRow = prev[rowKey];
-      if (!currentRow) return prev;
-      const { [field]: _removed, ...restRow } = currentRow;
-      if (Object.keys(restRow).length === 0) {
-        const { [rowKey]: _r, ...restAll } = prev;
-        return restAll;
-      }
-      return { ...prev, [rowKey]: restRow };
-    });
-
-    if (!customer.id || nextValue === prevValue) return;
-    const visitDates = getCustomerVisitDates(customer);
-    try {
-      await onUpdateCustomer(customer.id, {
-        blog_name: customer.blog_name,
-        author: customer.author,
-        username: customer.username,
-        email: customer.email,
-        relevance_keyword: customer.relevance_keyword,
-        search_keyword: customer.search_keyword || '',
-        grade: customer.grade,
-        total_score: customer.total_score || 0,
-        category: customer.category,
-        followers: customer.followers,
-        total_posts: customer.total_posts,
-        is_sent: customer.is_sent,
-        sent_date: customer.sent_date,
-        sent_email: customer.sent_email,
-        visit_date: visitDates[visitDates.length - 1] || '',
-        visit_dates: visitDates,
-        real_name: field === 'real_name' ? nextValue : customer.real_name || '',
-        age: field === 'age' ? nextValue : customer.age || '',
-        phone: field === 'phone' ? nextValue : customer.phone || '',
-        memo: field === 'memo' ? nextValue : customer.memo || '',
-        relevance_links: customer.relevance_links || [],
-        source: customer.source
-      });
-    } catch (err) {
-      console.error(`Inline ${field} update error:`, err);
-    }
-  };
-
-  const handleSaveInlineAge = async (customer: RelevanceCustomer, nextAge: string) => {
-    if (!customer.id) return;
-    const trimmed = nextAge.trim();
-    if (trimmed === String(customer.age || '').trim()) return;
-    const visitDates = getCustomerVisitDates(customer);
-    try {
-      await onUpdateCustomer(customer.id, {
-        blog_name: customer.blog_name,
-        author: customer.author,
-        username: customer.username,
-        email: customer.email,
-        relevance_keyword: customer.relevance_keyword,
-        search_keyword: customer.search_keyword || '',
-        grade: customer.grade,
-        total_score: customer.total_score || 0,
-        category: customer.category,
-        followers: customer.followers,
-        total_posts: customer.total_posts,
-        is_sent: customer.is_sent,
-        sent_date: customer.sent_date,
-        sent_email: customer.sent_email,
-        visit_date: visitDates[visitDates.length - 1] || '',
-        visit_dates: visitDates,
-        real_name: customer.real_name || '',
-        age: trimmed,
-        phone: customer.phone || '',
-        memo: customer.memo || '',
-        relevance_links: customer.relevance_links || [],
-        source: customer.source
-      });
-    } catch (err) {
-      console.error('Inline age update error:', err);
-    }
-  };
-
-  const handleOpenVisitCalendar = (
-    e: React.MouseEvent<HTMLButtonElement>,
-    customer: RelevanceCustomer,
-    rowKey: string
-  ) => {
-    if (visitCalendarTarget?.rowKey === rowKey) {
-      setVisitCalendarTarget(null);
-      return;
-    }
-    const rect = e.currentTarget.getBoundingClientRect();
-    const popoverWidth = 276;
-    const popoverHeight = 328;
-    const left = Math.max(12, Math.min(rect.right - popoverWidth, window.innerWidth - popoverWidth - 12));
-    const top =
-      rect.bottom + popoverHeight + 8 <= window.innerHeight
-        ? rect.bottom + 6
-        : Math.max(12, rect.top - popoverHeight - 6);
-    const now = new Date();
-    setVisitCalendarTarget({
-      customer,
-      rowKey,
-      top,
-      left,
-      year: now.getFullYear(),
-      month: now.getMonth()
-    });
-  };
-
-  const handleSelectCalendarVisitDate = async (pickedDate: string) => {
-    if (!visitCalendarTarget) return;
-    const target = visitCalendarTarget.customer;
-    const current = getCustomerVisitDates(target);
-    setVisitCalendarTarget(null);
-    await updateCustomerVisitDates(target, [...current, pickedDate]);
-  };
-
-  const handleShiftCalendarMonth = (delta: number) => {
-    setVisitCalendarTarget((prev) => {
-      if (!prev) return null;
-      const shifted = new Date(prev.year, prev.month + delta, 1);
-      return {
-        ...prev,
-        year: shifted.getFullYear(),
-        month: shifted.getMonth()
-      };
-    });
-  };
-
-  const handleJumpCalendarToday = () => {
-    const now = new Date();
-    setVisitCalendarTarget((prev) =>
-      prev
-        ? {
-            ...prev,
-            year: now.getFullYear(),
-            month: now.getMonth()
-          }
-        : null
-    );
-  };
-
-  const handleRemoveInlineVisitDate = (customer: RelevanceCustomer, dateToRemove: string) => {
-    const targetName = customer.blog_name || customer.author || customer.username || '고객';
-    const askConfirm = onRequestConfirm || ((opts: any) => { if (window.confirm(opts.message)) opts.onConfirm(); });
-    askConfirm({
-      title: '방문일 삭제 확인',
-      message: `'${targetName}' 고객의 방문일(${dateToRemove}) 기록을 정말로 삭제하시겠습니까?`,
-      confirmText: '삭제하기',
-      onConfirm: async () => {
-        const current = getCustomerVisitDates(customer);
-        await updateCustomerVisitDates(
-          customer,
-          current.filter((d) => d !== dateToRemove)
-        );
-      }
-    });
   };
 
   const handleToggleSelectAll = () => {
@@ -1217,13 +1242,17 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                   <th className="px-3.5 py-3 min-w-[160px] border-r border-slate-700">블로그 / 닉네임</th>
                   <th className="px-3 py-3 min-w-[110px] border-r border-slate-700">아이디</th>
                   <th className="px-3.5 py-3 min-w-[160px] border-r border-slate-700">이메일</th>
-                  <th className="px-3.5 py-3 min-w-[150px] border-r border-slate-700">연관성키워드</th>
+                  <th className="px-3.5 py-3 min-w-[175px] border-r border-slate-700">
+                    <div className="inline-flex items-center gap-1">
+                      <span>연관키워드(작성글)</span>
+                      <span className="text-[10px] font-medium text-amber-300">↓최신순</span>
+                    </div>
+                  </th>
                   <th className="px-2.5 py-3 text-center w-20 border-r border-slate-700">등급</th>
                   <th className="px-3 py-3 border-r border-slate-700">카테고리</th>
                   <th className="px-2.5 py-3 text-right border-r border-slate-700">이웃수</th>
                   <th className="px-2.5 py-3 text-right border-r border-slate-700">전체글</th>
                   <th className="px-3 py-3 min-w-[165px] border-r border-slate-700">이메일 발송</th>
-                  <th className="px-3 py-3 min-w-[205px] border-r border-slate-700">방문 이력</th>
                   <th className="px-3 py-3 min-w-[115px] border-r border-slate-700">이름</th>
                   <th className="px-2.5 py-3 min-w-[100px] border-r border-slate-700">나이(세대)</th>
                   <th className="px-3 py-3 min-w-[140px] border-r border-slate-700">연락처</th>
@@ -1240,11 +1269,15 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                     sentCount: c.is_sent ? 1 : 0,
                     sentDates: c.sent_date ? [c.sent_date] : []
                   };
-                  const visitDates = getCustomerVisitDates(c);
+                  const isEditingRow = editingRowKey === rowKey;
+                  const latestPostMeta =
+                    latestPostRankByCustomer.get(c) || getCustomerLatestPostRank(c, resolvedPostDates);
                   return (
                     <tr
                       key={rowId || `${c.username}_${c.relevance_keyword}`}
-                      className={`hover:bg-neutral-50 transition-colors ${isSelected ? 'bg-brand-50/60' : ''}`}
+                      className={`hover:bg-neutral-50 transition-colors ${
+                        isEditingRow ? 'bg-brand-50/40' : isSelected ? 'bg-brand-50/60' : ''
+                      }`}
                     >
                       <td className="px-3 py-2.5 text-center border-r border-slate-100">
                         <input
@@ -1306,22 +1339,29 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="px-3.5 py-2.5 border-r border-slate-100">
-                        <div className="flex items-center gap-1.5 max-w-[220px]">
-                          <span className="font-semibold text-amber-800 truncate" title={c.relevance_keyword}>
-                            {c.relevance_keyword || '-'}
-                          </span>
-                          {c.relevance_links && c.relevance_links.length > 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => setRelevanceLinksModalCustomer(c)}
-                              className="px-1.5 py-0.5 text-[11px] font-mono font-semibold tabular-nums rounded bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200 transition-colors shrink-0 cursor-pointer whitespace-nowrap"
-                              title="관련 글 제목 보기"
-                            >
-                              {c.relevance_links.length}건 보기
-                            </button>
-                          ) : (
-                            <span className="text-xs font-mono tabular-nums text-gray-600 shrink-0">0건</span>
+                      <td className="px-3.5 py-2.5 border-r border-slate-100 align-top">
+                        <div className="flex flex-col gap-0.5 max-w-[220px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-amber-800 truncate" title={c.relevance_keyword}>
+                              {c.relevance_keyword || '-'}
+                            </span>
+                            {c.relevance_links && c.relevance_links.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => setRelevanceLinksModalCustomer(c)}
+                                className="px-1.5 py-0.5 text-[11px] font-mono font-semibold tabular-nums rounded bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200 transition-colors shrink-0 cursor-pointer whitespace-nowrap"
+                                title="관련 글 제목 보기"
+                              >
+                                {c.relevance_links.length}건 보기
+                              </button>
+                            ) : (
+                              <span className="text-xs font-mono tabular-nums text-gray-600 shrink-0">0건</span>
+                            )}
+                          </div>
+                          {latestPostMeta.exactDate && (
+                            <span className="text-[11px] font-mono tabular-nums text-gray-500">
+                              최신글 {latestPostMeta.exactDate}
+                            </span>
                           )}
                         </div>
                       </td>
@@ -1346,181 +1386,179 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                       </td>
 
                       <td className="px-3 py-2.5 border-r border-slate-100 align-top">
-                        {sendInfo.sentCount > 0 ? (
-                          <div className="flex flex-col gap-1">
-                            <div className="inline-flex items-center gap-1 text-emerald-700 font-semibold tabular-nums">
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                              <span>{sendInfo.sentCount}회 발송</span>
-                            </div>
-                            {sendInfo.sentDates.length > 0 && (
-                              <div className="flex flex-col gap-1 pt-0.5 font-mono tabular-nums text-xs text-gray-600">
-                                {sendInfo.sentDates.map((dt, dateIdx) => (
-                                  <div key={`${dt}_${dateIdx}`} className="flex items-center gap-1.5 whitespace-nowrap">
-                                    <span className="text-[11px] font-sans font-semibold text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded">
-                                      {dateIdx + 1}차
-                                    </span>
-                                    <span>{dt}</span>
-                                  </div>
-                                ))}
+                        {sendInfo.sentDates.length > 0 ? (
+                          <div className="flex flex-col gap-1 font-mono tabular-nums text-xs text-emerald-700">
+                            {sendInfo.sentDates.map((dt, dateIdx) => (
+                              <div
+                                key={`${dt}_${dateIdx}`}
+                                className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                                <span>{dt}</span>
                               </div>
-                            )}
+                            ))}
+                          </div>
+                        ) : sendInfo.sentCount > 0 ? (
+                          <div className="inline-flex items-center gap-1 text-emerald-700 font-medium text-xs whitespace-nowrap">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                            <span>발송완료</span>
                           </div>
                         ) : (
                           <span className="text-gray-600">미발송</span>
                         )}
                       </td>
 
-                      <td className="px-3 py-2.5 border-r border-slate-100 align-top">
-                        <div className="flex flex-col gap-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            {visitDates.length > 0 ? (
-                              <div className="inline-flex items-center gap-1 text-brand-700 font-semibold tabular-nums">
-                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                <span>{visitDates.length}회 방문</span>
-                              </div>
-                            ) : (
-                              <span className="text-gray-600">미방문</span>
-                            )}
+                      <td className="px-2.5 py-2.5 border-r border-slate-100 align-top">
+                        {isEditingRow ? (
+                          <input
+                            type="text"
+                            value={inlineEditDraft.real_name}
+                            onChange={(e) =>
+                              setInlineEditDraft((prev) => ({ ...prev, real_name: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveInlineRow(c);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            placeholder="이름"
+                            className="w-full h-7 px-2 text-xs text-slate-800 placeholder:text-gray-400 bg-white border border-brand-300 focus:border-brand-500 rounded focus:outline-none focus:ring-2 focus:ring-brand-500/20 transition-colors"
+                          />
+                        ) : (
+                          <span className="text-xs text-slate-800">
+                            {c.real_name ? c.real_name : <span className="text-slate-400">-</span>}
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="px-2.5 py-2.5 border-r border-slate-100 align-top">
+                        {isEditingRow ? (
+                          <select
+                            value={inlineEditDraft.age}
+                            onChange={(e) =>
+                              setInlineEditDraft((prev) => ({ ...prev, age: e.target.value }))
+                            }
+                            className={`w-full h-7 px-1.5 text-xs rounded border border-brand-300 focus:border-brand-500 bg-white focus:outline-none focus:ring-2 focus:ring-brand-500/20 transition-colors cursor-pointer ${
+                              inlineEditDraft.age ? 'text-slate-800 font-medium' : 'text-gray-600'
+                            }`}
+                          >
+                            <option value="">선택</option>
+                            {inlineEditDraft.age &&
+                              !(AGE_GROUP_OPTIONS as readonly string[]).includes(inlineEditDraft.age) && (
+                                <option value={inlineEditDraft.age}>{inlineEditDraft.age}</option>
+                              )}
+                            {AGE_GROUP_OPTIONS.map((group) => (
+                              <option key={group} value={group}>
+                                {group}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="text-xs text-slate-800">
+                            {c.age ? c.age : <span className="text-slate-400">-</span>}
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="px-2.5 py-2.5 border-r border-slate-100 align-top">
+                        {isEditingRow ? (
+                          <input
+                            type="text"
+                            value={inlineEditDraft.phone}
+                            onChange={(e) =>
+                              setInlineEditDraft((prev) => ({ ...prev, phone: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveInlineRow(c);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            placeholder="010-0000-0000"
+                            className="w-full h-7 px-2 text-xs font-mono tabular-nums text-slate-800 placeholder:text-gray-400 bg-white border border-brand-300 focus:border-brand-500 rounded focus:outline-none focus:ring-2 focus:ring-brand-500/20 transition-colors"
+                          />
+                        ) : (
+                          <span className="text-xs font-mono tabular-nums text-slate-800">
+                            {c.phone ? c.phone : <span className="text-slate-400">-</span>}
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="px-2.5 py-2.5 border-r border-slate-100 align-top">
+                        {isEditingRow ? (
+                          <input
+                            type="text"
+                            value={inlineEditDraft.memo}
+                            onChange={(e) =>
+                              setInlineEditDraft((prev) => ({ ...prev, memo: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') handleSaveInlineRow(c);
+                              if (e.key === 'Escape') cancelInlineEdit();
+                            }}
+                            placeholder="메모 입력"
+                            title={inlineEditDraft.memo}
+                            className="w-full h-7 px-2 text-xs text-slate-700 placeholder:text-gray-400 bg-white border border-brand-300 focus:border-brand-500 rounded focus:outline-none focus:ring-2 focus:ring-brand-500/20 transition-colors"
+                          />
+                        ) : (
+                          <div
+                            className="text-xs text-slate-700 truncate max-w-[200px]"
+                            title={c.memo || ''}
+                          >
+                            {c.memo ? c.memo : <span className="text-slate-400">-</span>}
+                          </div>
+                        )}
+                      </td>
+
+                      <td
+                        className={`px-3 py-2.5 text-center sticky right-0 align-top ${
+                          isEditingRow ? 'bg-brand-50' : 'bg-white'
+                        }`}
+                      >
+                        {isEditingRow ? (
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={(e) => handleOpenVisitCalendar(e, c, rowKey)}
-                              className={`h-6 px-2 text-[11px] font-semibold rounded border transition-colors inline-flex items-center gap-1 shrink-0 cursor-pointer ${
-                                visitCalendarTarget?.rowKey === rowKey
-                                  ? 'bg-brand-600 text-white border-brand-600'
-                                  : 'bg-brand-50 hover:bg-brand-100 text-brand-700 border-brand-200'
-                              }`}
-                              title="달력을 열어 방문일 입력"
+                              onClick={() => handleSaveInlineRow(c)}
+                              disabled={isInlineSaving}
+                              className="h-7 px-2 bg-brand-600 hover:bg-brand-700 disabled:bg-slate-300 text-white text-[11px] font-semibold rounded inline-flex items-center gap-1 transition-colors cursor-pointer"
+                              title="수정 내용 저장"
                             >
-                              <Calendar className="w-3 h-3" />
-                              <span>입력</span>
+                              {isInlineSaving ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Check className="w-3 h-3" />
+                              )}
+                              <span>저장</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={cancelInlineEdit}
+                              disabled={isInlineSaving}
+                              className="h-7 px-2 bg-white hover:bg-slate-100 text-slate-600 border border-slate-300 text-[11px] font-semibold rounded inline-flex items-center gap-0.5 transition-colors cursor-pointer"
+                              title="수정 취소"
+                            >
+                              <X className="w-3 h-3" />
+                              <span>취소</span>
                             </button>
                           </div>
-
-                          {visitDates.length > 0 && (
-                            <div className="flex flex-col gap-1 pt-0.5">
-                              {visitDates.map((vd, vIdx) => (
-                                <div
-                                  key={`${vd}_${vIdx}`}
-                                  className="flex items-center justify-between gap-1.5 whitespace-nowrap font-mono tabular-nums text-xs text-gray-600"
-                                >
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="text-[11px] font-sans font-semibold text-brand-700 bg-brand-50 px-1 py-0.2 rounded">
-                                      {vIdx + 1}차
-                                    </span>
-                                    <span>{vd}</span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveInlineVisitDate(c, vd)}
-                                    className="p-0.5 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
-                                    title={`${vIdx + 1}차 방문일 삭제`}
-                                  >
-                                    <X className="w-3 h-3" />
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="px-2.5 py-2 border-r border-slate-100 align-top">
-                        <input
-                          type="text"
-                          value={inlinePersonalDrafts[rowKey]?.real_name ?? (c.real_name || '')}
-                          onChange={(e) =>
-                            setInlinePersonalDrafts((prev) => ({
-                              ...prev,
-                              [rowKey]: { ...prev[rowKey], real_name: e.target.value }
-                            }))
-                          }
-                          onBlur={() => handleSaveInlinePersonalField(c, rowKey, 'real_name')}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') e.currentTarget.blur();
-                          }}
-                          placeholder="이름"
-                          className="w-full h-7 px-2 text-xs text-slate-800 placeholder:text-gray-500 bg-transparent hover:bg-slate-50 focus:bg-white border border-transparent hover:border-slate-200 focus:border-brand-500 rounded focus:outline-none transition-colors"
-                        />
-                      </td>
-
-                      <td className="px-2 py-2 border-r border-slate-100 align-top">
-                        <select
-                          value={c.age || ''}
-                          onChange={(e) => handleSaveInlineAge(c, e.target.value)}
-                          className={`w-full h-7 px-1.5 text-xs rounded border border-transparent hover:border-slate-200 focus:border-brand-500 bg-transparent hover:bg-slate-50 focus:bg-white focus:outline-none transition-colors cursor-pointer ${
-                            c.age ? 'text-slate-800 font-medium' : 'text-gray-600'
-                          }`}
-                        >
-                          <option value="">선택</option>
-                          {c.age && !(AGE_GROUP_OPTIONS as readonly string[]).includes(c.age) && (
-                            <option value={c.age}>{c.age}</option>
-                          )}
-                          {AGE_GROUP_OPTIONS.map((group) => (
-                            <option key={group} value={group}>
-                              {group}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-
-                      <td className="px-2.5 py-2 border-r border-slate-100 align-top">
-                        <input
-                          type="text"
-                          value={inlinePersonalDrafts[rowKey]?.phone ?? (c.phone || '')}
-                          onChange={(e) =>
-                            setInlinePersonalDrafts((prev) => ({
-                              ...prev,
-                              [rowKey]: { ...prev[rowKey], phone: e.target.value }
-                            }))
-                          }
-                          onBlur={() => handleSaveInlinePersonalField(c, rowKey, 'phone')}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') e.currentTarget.blur();
-                          }}
-                          placeholder="010-0000-0000"
-                          className="w-full h-7 px-2 text-xs font-mono tabular-nums text-slate-800 placeholder:text-gray-500 bg-transparent hover:bg-slate-50 focus:bg-white border border-transparent hover:border-slate-200 focus:border-brand-500 rounded focus:outline-none transition-colors"
-                        />
-                      </td>
-
-                      <td className="px-2.5 py-2 border-r border-slate-100 align-top">
-                        <input
-                          type="text"
-                          value={inlinePersonalDrafts[rowKey]?.memo ?? (c.memo || '')}
-                          onChange={(e) =>
-                            setInlinePersonalDrafts((prev) => ({
-                              ...prev,
-                              [rowKey]: { ...prev[rowKey], memo: e.target.value }
-                            }))
-                          }
-                          onBlur={() => handleSaveInlinePersonalField(c, rowKey, 'memo')}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') e.currentTarget.blur();
-                          }}
-                          placeholder="메모 입력"
-                          title={inlinePersonalDrafts[rowKey]?.memo ?? (c.memo || '')}
-                          className="w-full h-7 px-2 text-xs text-slate-700 placeholder:text-gray-500 bg-transparent hover:bg-slate-50 focus:bg-white border border-transparent hover:border-slate-200 focus:border-brand-500 rounded focus:outline-none transition-colors"
-                        />
-                      </td>
-
-                      <td className="px-3 py-2.5 text-center sticky right-0 bg-white">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(c)}
-                            className="p-1.5 text-slate-500 hover:text-brand-600 hover:bg-brand-50 rounded transition-colors cursor-pointer"
-                            title="정보 수정"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => rowId && onDeleteCustomer(rowId)}
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
-                            title="고객 삭제"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(c, rowKey)}
+                              className="p-1.5 text-slate-500 hover:text-brand-600 hover:bg-brand-50 rounded transition-colors cursor-pointer"
+                              title="정보 수정"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => rowId && onDeleteCustomer(rowId)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                              title="고객 삭제"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1792,12 +1830,10 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                     placeholder="예: 2026-11-16 14:30:00"
                     className="w-full h-9 px-3 text-xs font-mono tabular-nums border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:bg-slate-100 disabled:text-slate-500 disabled:border-slate-200 disabled:cursor-not-allowed"
                   />
-                  {editingCustomer && (sendSummaryByCustomer.get(editingCustomer)?.sentDates.length || 0) > 1 && (
-                    <div className="mt-1.5 text-xs text-gray-600 space-y-0.5 font-mono tabular-nums">
+                  {editingCustomer && (sendSummaryByCustomer.get(editingCustomer)?.sentDates.length || 0) > 0 && (
+                    <div className="mt-1.5 text-xs text-emerald-700 space-y-0.5 font-mono tabular-nums">
                       {(sendSummaryByCustomer.get(editingCustomer)?.sentDates || []).map((dt, idx) => (
-                        <div key={`${dt}_${idx}`}>
-                          {idx + 1}차: {dt}
-                        </div>
+                        <div key={`${dt}_${idx}`}>{dt}</div>
                       ))}
                     </div>
                   )}
@@ -1844,17 +1880,12 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                             key={`${vd}_${vIdx}`}
                             className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-700 bg-white px-2 py-1 rounded border border-slate-200"
                           >
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-[10px] font-sans font-semibold text-brand-700 bg-brand-50 px-1.5 py-0.5 rounded">
-                                {vIdx + 1}차
-                              </span>
-                              <span>{vd}</span>
-                            </div>
+                            <span>{vd}</span>
                             <button
                               type="button"
                               onClick={() => handleRemoveModalVisitDate(vd)}
                               className="p-0.5 text-slate-400 hover:text-rose-600 rounded transition-colors cursor-pointer"
-                              title={`${vIdx + 1}차 방문일 삭제`}
+                              title="방문일 삭제"
                             >
                               <X className="w-3.5 h-3.5" />
                             </button>
@@ -1986,15 +2017,14 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                 relevanceLinksModalCustomer.relevance_links
                   .slice()
                   .sort((a, b) => {
-                    const aMs = parsePostDateMs(a.postDate);
-                    const bMs = parsePostDateMs(b.postDate);
-                    if (aMs > 0 && bMs > 0 && aMs !== bMs) return bMs - aMs;
-                    const aLog = extractNaverLogNo(a.link);
-                    const bLog = extractNaverLogNo(b.link);
-                    if (aLog > 0 && bLog > 0 && aLog !== bLog) return bLog - aLog;
-                    return bMs - aMs || bLog - aLog;
+                    const aMeta = getLinkSortMeta(a, resolvedPostDates);
+                    const bMeta = getLinkSortMeta(b, resolvedPostDates);
+                    if (aMeta.effectiveMs !== bMeta.effectiveMs) return bMeta.effectiveMs - aMeta.effectiveMs;
+                    return bMeta.logNo - aMeta.logNo;
                   })
-                  .map((item, idx) => (
+                  .map((item, idx) => {
+                    const displayDate = item.postDate || resolvedPostDates[item.link] || '';
+                    return (
                     <a
                       key={`${item.link}-${idx}`}
                       href={item.link}
@@ -2011,9 +2041,9 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                             {item.title || '제목 없음'}
                           </div>
                           <div className="mt-0.5 flex items-center gap-2 text-xs font-mono text-gray-600">
-                            {item.postDate && (
+                            {displayDate && (
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold shrink-0">
-                                {item.postDate}
+                                {displayDate}
                               </span>
                             )}
                             <span className="truncate">{item.link}</span>
@@ -2022,7 +2052,8 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                       </div>
                       <ExternalLink className="w-3.5 h-3.5 text-gray-500 group-hover:text-brand-600 shrink-0 mt-0.5" />
                     </a>
-                  ))
+                    );
+                  })
               ) : (
                 <div className="py-8 text-center text-[13px] text-gray-600">표시할 관련 글이 없습니다.</div>
               )}
@@ -2040,136 +2071,6 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
           </div>
         </div>
       )}
-
-      {/* Visit Date Calendar Popover */}
-      {visitCalendarTarget && (() => {
-        const { year, month, top, left, customer } = visitCalendarTarget;
-        const firstDayOfWeek = new Date(year, month, 1).getDay();
-        const daysInMonth = new Date(year, month + 1, 0).getDate();
-        const now = new Date();
-        const todayYmd = formatYmd(now.getFullYear(), now.getMonth(), now.getDate());
-        const recordedSet = new Set(getCustomerVisitDates(customer));
-        const cells: Array<number | null> = [
-          ...Array.from({ length: firstDayOfWeek }, () => null),
-          ...Array.from({ length: daysInMonth }, (_, i) => i + 1)
-        ];
-        while (cells.length % 7 !== 0) cells.push(null);
-
-        return (
-          <div
-            className="fixed inset-0 z-50"
-            onClick={() => setVisitCalendarTarget(null)}
-          >
-            <div
-              className="fixed w-[276px] bg-white rounded-xl shadow-xl border border-slate-200 p-3 z-50"
-              style={{ top: `${top}px`, left: `${left}px` }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-800 truncate">
-                    {customer.blog_name || customer.author || customer.username || '방문일 선택'}
-                  </div>
-                  <div className="text-xs text-gray-600">달력에서 방문한 날짜를 클릭하세요</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setVisitCalendarTarget(null)}
-                  className="p-1 text-slate-400 hover:text-slate-600 hover:bg-slate-100 rounded cursor-pointer shrink-0"
-                  title="닫기"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between mb-2">
-                <button
-                  type="button"
-                  onClick={() => handleShiftCalendarMonth(-1)}
-                  className="p-1 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
-                  title="이전 달"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-bold text-slate-800 tabular-nums">
-                    {year}년 {month + 1}월
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleJumpCalendarToday}
-                    className="px-1.5 py-0.5 text-[10px] font-semibold text-brand-700 bg-brand-50 hover:bg-brand-100 rounded cursor-pointer"
-                  >
-                    오늘
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleShiftCalendarMonth(1)}
-                  className="p-1 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
-                  title="다음 달"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="grid grid-cols-7 gap-0.5 text-center text-[10px] font-semibold mb-1">
-                {['일', '월', '화', '수', '목', '금', '토'].map((w, idx) => (
-                  <div
-                    key={w}
-                    className={idx === 0 ? 'text-rose-500 py-1' : idx === 6 ? 'text-blue-500 py-1' : 'text-slate-400 py-1'}
-                  >
-                    {w}
-                  </div>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-7 gap-0.5 text-center">
-                {cells.map((dayNum, cIdx) => {
-                  if (!dayNum) {
-                    return <div key={`empty_${cIdx}`} className="h-8" />;
-                  }
-                  const ymd = formatYmd(year, month, dayNum);
-                  const isToday = ymd === todayYmd;
-                  const isRecorded = recordedSet.has(ymd);
-                  const weekday = cIdx % 7;
-                  return (
-                    <button
-                      key={ymd}
-                      type="button"
-                      onClick={() => handleSelectCalendarVisitDate(ymd)}
-                      className={`h-8 rounded-lg text-[11px] font-mono tabular-nums transition-colors cursor-pointer flex items-center justify-center ${
-                        isRecorded
-                          ? 'bg-brand-600 text-white font-bold hover:bg-brand-700'
-                          : isToday
-                          ? 'border border-brand-400 bg-brand-50/70 text-brand-700 font-bold hover:bg-brand-100'
-                          : weekday === 0
-                          ? 'text-rose-600 hover:bg-slate-100'
-                          : weekday === 6
-                          ? 'text-blue-600 hover:bg-slate-100'
-                          : 'text-slate-700 hover:bg-slate-100'
-                      }`}
-                      title={isRecorded ? `${ymd} (이미 등록된 방문일)` : `${ymd} 방문 추가`}
-                    >
-                      {dayNum}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleSelectCalendarVisitDate(todayYmd)}
-                  className="w-full h-7 text-[11px] font-semibold text-brand-700 bg-brand-50 hover:bg-brand-100 rounded-lg transition-colors cursor-pointer"
-                >
-                  오늘 ({todayYmd}) 바로 입력
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
 
       {onApplySheetImport && (
         <CrmSheetImportModal

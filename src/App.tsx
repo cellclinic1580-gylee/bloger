@@ -2584,7 +2584,11 @@ export default function App() {
       return;
     }
     const dataToExport = rows.map((c) => {
-      const sendInfo = getCustomerSendSummary(c, contactHistoryRecords, formatDateTime);
+      const sendInfo = getCustomerSendSummary(c, contactHistoryRecords, formatDateTime, {
+        outreachThreads: cachedGmailOutreachStats?.threads || [],
+        dbRows: allDbRows,
+        searchHistory
+      });
       const visitDates = Array.from(
         new Set(
           (Array.isArray(c.visit_dates) && c.visit_dates.length > 0
@@ -2609,7 +2613,7 @@ export default function App() {
         카테고리: c.category || '-',
         이웃수: c.followers || '0',
         전체글: c.total_posts || '0',
-        '이메일 발송여부': sendInfo.sentCount > 0 ? `${sendInfo.sentCount}회 발송` : '미발송',
+        '이메일 발송여부': sendInfo.sentCount > 0 ? '발송' : '미발송',
         발송일자: sendInfo.sentDates.length > 0 ? sendInfo.sentDates.join(', ') : '-',
         발송이메일: c.sent_email || '-',
         방문횟수: visitDates.length > 0 ? `${visitDates.length}회 방문` : '미방문',
@@ -4300,6 +4304,9 @@ export default function App() {
             <RelevanceCrmView
               customers={relevanceCustomers}
               contactHistoryRecords={contactHistoryRecords}
+              outreachThreads={cachedGmailOutreachStats?.threads || []}
+              dbRows={allDbRows}
+              searchHistory={searchHistory}
               storeKeyword={storeKeyword}
               dbRowCount={allDbRows.length}
               isScanningDb={isScanningDbRelevance}
