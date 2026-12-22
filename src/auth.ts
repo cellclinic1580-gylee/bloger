@@ -288,6 +288,7 @@ const loadGisScript = (): Promise<boolean> => {
 };
 
 let silentRefreshInFlight: Promise<string | null> | null = null;
+let silentRefreshDisabledForSession = false;
 
 /**
  * Attempts silent in-memory Gmail OAuth access token acquisition via sibling tabs or GIS (prompt: 'none')
@@ -312,8 +313,14 @@ export const silentGmailTokenRefresh = async (
       // 1. Check if another open browser tab already holds a valid in-memory token for this uid
       if (activeUid) {
         const siblingToken = await requestTokenFromOpenTabs(activeUid);
-        if (siblingToken) return siblingToken;
+        if (siblingToken) {
+          silentRefreshDisabledForSession = false;
+          return siblingToken;
+        }
       }
+
+      // Stop repeated automatic popups (e.g. origin_mismatch or closed popup) until manual sign-in succeeds
+      if (silentRefreshDisabledForSession) return null;
 
       // 2. Try Google Identity Services silent token acquisition
       const clientId = (firebaseConfig as { oAuthClientId?: string }).oAuthClientId;
@@ -329,6 +336,11 @@ export const silentGmailTokenRefresh = async (
           if (settled) return;
           settled = true;
           window.clearTimeout(timerId);
+          if (tokenVal) {
+            silentRefreshDisabledForSession = false;
+          } else {
+            silentRefreshDisabledForSession = true;
+          }
           resolve(tokenVal);
         };
 

@@ -2861,7 +2861,7 @@ export const PlaceScoreView: React.FC<PlaceScoreViewProps> = ({
                   </span>
                 </div>
                 <p className="text-[13px] text-gray-600 mt-1">
-                  과거 검색·측정한 시점의 날짜, 시간, 순위, 리뷰 증감, 경쟁 격차 및 당시 경쟁사 목록을 ‘데이터전체보기’ 형식으로 조회합니다.
+                  과거 검색·측정한 시점의 날짜, 시간, 순위, 리뷰 증감, 경쟁 격차 및 당시 경쟁사 목록을 ‘저장내용 보기’ 형식으로 조회합니다.
                 </p>
               </div>
 

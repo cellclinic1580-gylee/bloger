@@ -216,10 +216,11 @@ export default function App() {
   // Cumulative DB Excel Ledger State (Firebase saved_searches)
   const [currentSearchId, setCurrentSearchId] = useState<string | null>(null);
   const [isSavingDb, setIsSavingDb] = useState(false);
+  const [isSaveSelectMode, setIsSaveSelectMode] = useState(false);
+  const [selectedSaveRowIndices, setSelectedSaveRowIndices] = useState<Set<number>>(new Set());
   const [savedSearchesList, setSavedSearchesList] = useState<SavedSearch[]>([]);
   const [isLoadingSearches, setIsLoadingSearches] = useState(false);
   const [dbViewMode, setDbViewMode] = useState<'excel' | 'grouped'>('excel');
-  const [dbSourceFilter, setDbSourceFilter] = useState<'ALL' | 'SEARCH' | 'CRM'>('ALL');
   const [dbSearchFilter, setDbSearchFilter] = useState('');
   const [dbGradeFilter, setDbGradeFilter] = useState<'ALL' | 'S' | 'A' | 'B' | 'C'>('ALL');
   const [selectedDbRowIds, setSelectedDbRowIds] = useState<Set<string>>(new Set());
@@ -1542,7 +1543,8 @@ export default function App() {
 
     const onVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        refreshIfNeeded(false);
+        // When no Gmail token is held, only check sibling tabs on focus to avoid repeated OAuth popups
+        refreshIfNeeded(!token);
       }
     };
     document.addEventListener('visibilitychange', onVisibilityOrFocus);
@@ -2904,6 +2906,8 @@ export default function App() {
     setError('');
     setResults([]);
     setCurrentSearchId(null);
+    setIsSaveSelectMode(false);
+    setSelectedSaveRowIndices(new Set());
 
     try {
       const response = await axios.post('/api/pipeline', {
@@ -3005,7 +3009,7 @@ export default function App() {
     const targetKeyword = item ? item.keyword : '선택한 검색';
     requestConfirm({
       title: '검색 기록 삭제 확인',
-      message: `'${targetKeyword}' 검색 기록을 정말로 삭제하시겠습니까?\n삭제 시 [데이터전체보기]에서도 해당 검색 기록이 함께 삭제됩니다.`,
+      message: `'${targetKeyword}' 검색 기록을 정말로 삭제하시겠습니까?\n삭제 시 [저장내용 보기]에서도 동일 회차의 저장 내용이 함께 삭제됩니다.`,
       confirmText: '삭제하기',
       onConfirm: async () => {
         const activeUid = auth.currentUser?.uid || user?.uid;
@@ -3027,7 +3031,7 @@ export default function App() {
           }
         }
         setSearchHistory((prev) => prev.filter((it) => it.id !== id));
-        showNotice('삭제 완료', `'${targetKeyword}' 검색 기록이 [이전 기록] 및 [데이터전체보기]에서 삭제되었습니다.`, 'info');
+        showNotice('삭제 완료', `'${targetKeyword}' 검색 기록이 [이전 기록] 및 [저장내용 보기]에서 삭제되었습니다.`, 'info');
       }
     });
   };
@@ -3036,7 +3040,7 @@ export default function App() {
     if (searchHistory.length === 0) return;
     requestConfirm({
       title: '과거 검색 기록 전체 삭제 확인',
-      message: `총 ${searchHistory.length}건의 과거 검색 기록이 영구적으로 삭제되며, [데이터전체보기]의 검색 기록에서도 함께 삭제됩니다.\n([매장방문 블로거] 목록은 유지됩니다.)\n정말로 모든 검색 기록을 삭제하시겠습니까?`,
+      message: `총 ${searchHistory.length}건의 과거 검색 기록이 영구적으로 삭제되며, [저장내용 보기]의 저장 내용도 함께 삭제됩니다.\n([매장방문 블로거] 목록은 유지됩니다.)\n정말로 모든 검색 기록을 삭제하시겠습니까?`,
       confirmText: '전체 삭제',
       onConfirm: async () => {
         const activeUid = auth.currentUser?.uid || user?.uid;
@@ -3045,13 +3049,14 @@ export default function App() {
         }
         setSearchHistory([]);
         setSavedSearchesList([]);
-        showNotice('삭제 완료', '모든 검색 기록이 [이전 기록] 및 [데이터전체보기]에서 삭제되었습니다.', 'info');
+        showNotice('삭제 완료', '모든 검색 기록이 [이전 기록] 및 [저장내용 보기]에서 삭제되었습니다.', 'info');
       }
     });
   };
 
   const isItemSavedInDb = (item: SearchHistoryItem) => {
-    return Boolean(item.results && item.results.length > 0);
+    if (!item.results || item.results.length === 0) return false;
+    return savedSearchesList.some((s) => doesSavedSearchMatchHistory(s, item));
   };
 
   const getItemEmailSentCount = (item: SearchHistoryItem) => {
@@ -3064,9 +3069,14 @@ export default function App() {
     ).length;
   };
 
-  const handleQuickSaveHistoryToDb = async (item: SearchHistoryItem, e: React.MouseEvent) => {
+  const handleQuickSaveHistoryToDb = async (
+    item: SearchHistoryItem,
+    e: React.MouseEvent,
+    selectedResults?: BlogResult[]
+  ) => {
     e.stopPropagation();
-    if (!item.results || item.results.length === 0) {
+    const targetResults = selectedResults && selectedResults.length > 0 ? selectedResults : item.results || [];
+    if (targetResults.length === 0) {
       showNotice('알림', '저장할 검색 결과 데이터가 없습니다.', 'info');
       return;
     }
@@ -3075,16 +3085,23 @@ export default function App() {
 
     try {
       const nowIso = item.timestamp || new Date().toISOString();
-      const newDocId = await saveSearchResult(activeUser.uid, item.keyword || '검색어 미지정', item.results);
+      const newDocId = await saveSearchResult(activeUser.uid, item.keyword || '검색어 미지정', targetResults);
       const newBatch: SavedSearch = {
         id: newDocId,
         userId: activeUser.uid,
         keyword: item.keyword || '검색어 미지정',
-        results: item.results,
+        results: targetResults,
         createdAt: nowIso
       };
       setSavedSearchesList((prev) => (prev.some((s) => s.id === newDocId) ? prev : [newBatch, ...prev]));
-      showNotice('Firebase DB 저장 완료', `'${item.keyword}' ${item.results.length}건이 Firebase DB 엑셀 누적 시트에 저장되었습니다.`, 'success');
+      const excludedCount = (item.results?.length || 0) - targetResults.length;
+      showNotice(
+        'Firebase DB 저장 완료',
+        `'${item.keyword}' ${targetResults.length}건이 [저장내용 보기]에 저장되었습니다.${
+          excludedCount > 0 ? `\n(제외된 항목: ${excludedCount}건)` : ''
+        }`,
+        'success'
+      );
     } catch (err: any) {
       showNotice('저장 실패', `DB 저장 실패: ${err.message}`, 'error');
     }
@@ -3368,177 +3385,8 @@ export default function App() {
     return map;
   }, [savedSearchesList, searchHistory, relevanceCustomers, contactHistoryRecords]);
 
-  const integratedSearchOnlySessions: SavedSearch[] = useMemo(() => {
-    const matchedSavedIds = new Set<string>();
-    const sessions: Array<{ sortMs: number; session: SavedSearch }> = [];
-
-    const toMs = (raw: any): number => {
-      if (!raw) return 0;
-      if (typeof raw?.toMillis === 'function') return raw.toMillis();
-      if (typeof raw?.toDate === 'function') return raw.toDate().getTime();
-      const ms = Date.parse(String(raw));
-      return Number.isNaN(ms) ? 0 : ms;
-    };
-
-    searchHistory.forEach((h) => {
-      if (!h.results || h.results.length === 0) return;
-      const matchedSaved = savedSearchesList.filter((s) => doesSavedSearchMatchHistory(s, h));
-      const linkedSavedIds: string[] = [];
-      const savedByUser = new Map<string, BlogResult>();
-
-      matchedSaved.forEach((s) => {
-        if (s.id) {
-          matchedSavedIds.add(s.id);
-          linkedSavedIds.push(s.id);
-        }
-        (s.results || []).forEach((sr) => {
-          const key = (sr.username || sr.url || '').trim().toLowerCase();
-          if (key && !savedByUser.has(key)) {
-            savedByUser.set(key, sr);
-          }
-        });
-      });
-
-      const mergedResults = h.results.map((r) => {
-        const key = (r.username || r.url || '').trim().toLowerCase();
-        const savedRow = key ? savedByUser.get(key) : undefined;
-        if (!savedRow) return r;
-        return {
-          ...r,
-          total_score: savedRow.total_score ?? r.total_score,
-          exposure_score: savedRow.exposure_score ?? r.exposure_score,
-          suitability_score: savedRow.suitability_score ?? r.suitability_score,
-          quality_score: savedRow.quality_score ?? r.quality_score,
-          grade: savedRow.grade || r.grade,
-          is_sent: Boolean(r.is_sent || savedRow.is_sent),
-          sent_date: r.sent_date || savedRow.sent_date || '',
-          sent_email: r.sent_email || savedRow.sent_email || ''
-        };
-      });
-
-      sessions.push({
-        sortMs: toMs(h.timestamp),
-        session: {
-          id: h.id,
-          userId: user?.uid || '',
-          keyword: h.keyword || '검색어 미지정',
-          createdAt: h.timestamp,
-          results: mergedResults,
-          sourceType: 'search_history',
-          historyDocId: h.id,
-          savedDocIds: linkedSavedIds
-        }
-      });
-    });
-
-    savedSearchesList.forEach((s) => {
-      if (s.id && matchedSavedIds.has(s.id)) return;
-      if (!s.results || s.results.length === 0) return;
-      sessions.push({
-        sortMs: toMs(s.createdAt),
-        session: {
-          ...s,
-          sourceType: 'saved_search',
-          savedDocIds: s.id ? [s.id] : []
-        }
-      });
-    });
-
-    sessions.sort((a, b) => b.sortMs - a.sortMs);
-    return sessions.map((entry) => entry.session);
-  }, [searchHistory, savedSearchesList, doesSavedSearchMatchHistory, user?.uid]);
-
-  const crmDbRows: DbExcelRow[] = useMemo(() => {
-    return relevanceCustomers.map((c, idx) => {
-      const uKey = (c.username || '').trim().toLowerCase();
-      const cKey = (c.email && c.email.includes('@') ? c.email : '').trim().toLowerCase();
-      const sKey = (c.sent_email && c.sent_email.includes('@') ? c.sent_email : '').trim().toLowerCase();
-      const resolvedSentDate =
-        c.sent_date ||
-        (uKey ? contactSentDateMap.get(uKey) : '') ||
-        (cKey ? contactSentDateMap.get(cKey) : '') ||
-        (sKey ? contactSentDateMap.get(sKey) : '') ||
-        '';
-      const isRowSent = Boolean(
-        c.is_sent ||
-          resolvedSentDate ||
-          (c.username && contactHistorySet.has(c.username)) ||
-          (c.email && contactHistorySet.has(c.email))
-      );
-      const visitDates = Array.isArray(c.visit_dates) && c.visit_dates.length > 0
-        ? c.visit_dates
-        : c.visit_date
-        ? [c.visit_date]
-        : [];
-      const summaryParts: string[] = [];
-      if (visitDates.length > 0) {
-        summaryParts.push(`방문 ${visitDates.length}회 (${visitDates.join(', ')})`);
-      }
-      if (c.real_name) {
-        summaryParts.push(`이름: ${c.real_name}`);
-      }
-      if (c.memo) {
-        summaryParts.push(c.memo);
-      }
-      const rawCreated = c.updatedAt || c.createdAt;
-      const dtStr = rawCreated
-        ? formatDateTime(rawCreated)
-        : visitDates[0] || '-';
-      const latestLinkDate = c.relevance_links?.[0]?.postDate || visitDates[0] || '-';
-
-      return {
-        id: `crm_${c.id || c.username || idx}_${idx}`,
-        dbDocId: c.id || `crm_${idx}`,
-        dbSource: 'relevance_crm',
-        search_datetime: dtStr,
-        search_keyword: c.relevance_keyword || c.search_keyword || '매장방문 블로거',
-        created_at_raw: rawCreated || visitDates[0] || '',
-        rank: idx + 1,
-        username: c.username || '',
-        blog_name: c.blog_name || c.username || '-',
-        url:
-          c.relevance_links?.[0]?.link ||
-          (c.username ? `https://blog.naver.com/${encodeURIComponent(c.username)}` : ''),
-        author: c.author || '-',
-        title: c.relevance_links?.[0]?.title || '',
-        profile_text: '',
-        recent_posts: [],
-        contact: c.email || (c.username ? `${c.username}@naver.com` : '정보 없음'),
-        category: c.category || '-',
-        update_date: latestLinkDate,
-        total_score: c.total_score || 0,
-        exposure_score: 0,
-        suitability_score: 0,
-        quality_score: 0,
-        grade: c.grade || 'B등급',
-        ai_opinion: summaryParts.join(' · ') || '매장방문 블로거 등록 고객',
-        followers: c.followers || '0',
-        total_posts: c.total_posts || '0',
-        sent_email: c.sent_email || c.email || (c.username ? `${c.username}@naver.com` : ''),
-        is_sent: isRowSent,
-        sent_date: resolvedSentDate,
-        relevance_links: c.relevance_links || []
-      };
-    });
-  }, [relevanceCustomers, contactSentDateMap, contactHistorySet]);
-
-  const integratedDbSessions: SavedSearch[] = useMemo(() => {
-    if (crmDbRows.length === 0) return integratedSearchOnlySessions;
-    const latestCrmTime =
-      relevanceCustomers[0]?.updatedAt || relevanceCustomers[0]?.createdAt || new Date().toISOString();
-    const crmSession: SavedSearch = {
-      id: '__relevance_crm__',
-      userId: user?.uid || '',
-      keyword: '매장방문 블로거 (통합)',
-      createdAt: latestCrmTime,
-      results: crmDbRows,
-      sourceType: 'relevance_crm'
-    };
-    return [...integratedSearchOnlySessions, crmSession];
-  }, [integratedSearchOnlySessions, crmDbRows, relevanceCustomers, user?.uid]);
-
   const allDbRows: DbExcelRow[] = useMemo(() => {
-    const searchRows: DbExcelRow[] = integratedSearchOnlySessions.flatMap((search, searchIdx) => {
+    return savedSearchesList.flatMap((search, searchIdx) => {
       const dt = formatDateTime(search.createdAt);
       return (search.results || []).map((item, itemIdx) => {
         const uKey = (item.username || '').trim().toLowerCase();
@@ -3562,23 +3410,18 @@ export default function App() {
           sent_date: resolvedSentDate || item.sent_date || '',
           id: `${search.id || `batch_${searchIdx}`}_${item.username || itemIdx}_${itemIdx}`,
           dbDocId: search.id || `batch_${searchIdx}`,
-          dbSource: search.sourceType || 'search_history',
-          historyDocId: search.historyDocId,
-          savedDocIds: search.savedDocIds,
+          dbSource: 'saved_search' as const,
+          savedDocIds: search.id ? [search.id] : [],
           search_datetime: dt,
           search_keyword: search.keyword,
           created_at_raw: search.createdAt
         };
       });
     });
-
-    return [...searchRows, ...crmDbRows];
-  }, [integratedSearchOnlySessions, crmDbRows, contactSentDateMap, contactHistorySet]);
+  }, [savedSearchesList, contactSentDateMap, contactHistorySet]);
 
   const filteredDbRows = useMemo(() => {
     return allDbRows.filter((row) => {
-      if (dbSourceFilter === 'SEARCH' && row.dbSource === 'relevance_crm') return false;
-      if (dbSourceFilter === 'CRM' && row.dbSource !== 'relevance_crm') return false;
       if (dbGradeFilter !== 'ALL') {
         const g = (row.grade || '').toUpperCase();
         if (dbGradeFilter === 'S' && !g.startsWith('S')) return false;
@@ -3601,11 +3444,48 @@ export default function App() {
       }
       return true;
     });
-  }, [allDbRows, dbSourceFilter, dbGradeFilter, dbSearchFilter]);
+  }, [allDbRows, dbGradeFilter, dbSearchFilter]);
+
+  const handleEnterSaveSelectMode = () => {
+    if (results.length === 0) {
+      showNotice('알림', '저장할 분석 결과가 없습니다. 먼저 검색 및 분석을 진행해주세요.', 'info');
+      return;
+    }
+    setSelectedSaveRowIndices(new Set(results.map((_, idx) => idx)));
+    setIsSaveSelectMode(true);
+  };
+
+  const handleCancelSaveSelectMode = () => {
+    setIsSaveSelectMode(false);
+    setSelectedSaveRowIndices(new Set());
+  };
+
+  const handleToggleSaveRow = (idx: number) => {
+    setSelectedSaveRowIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  const handleToggleSelectAllSaveRows = () => {
+    if (results.length > 0 && selectedSaveRowIndices.size === results.length) {
+      setSelectedSaveRowIndices(new Set());
+    } else {
+      setSelectedSaveRowIndices(new Set(results.map((_, idx) => idx)));
+    }
+  };
 
   const handleSaveToDb = async () => {
     if (results.length === 0) {
       showNotice('알림', '저장할 분석 결과가 없습니다. 먼저 검색 및 분석을 진행해주세요.', 'info');
+      return;
+    }
+
+    const selectedRows = results.filter((_, idx) => selectedSaveRowIndices.has(idx));
+    if (selectedRows.length === 0) {
+      showNotice('선택 필요', '저장할 항목을 1개 이상 체크해주세요.', 'info');
       return;
     }
 
@@ -3615,7 +3495,7 @@ export default function App() {
     setIsSavingDb(true);
     try {
       const nowIso = new Date().toISOString();
-      const weightedResults = results.map((r) => {
+      const weightedResults = selectedRows.map((r) => {
         const w = getWeightedScore(r.exposure_score, r.suitability_score, r.quality_score, scoreWeights);
         return {
           ...r,
@@ -3636,16 +3516,23 @@ export default function App() {
       };
 
       setSavedSearchesList((prev) => (prev.some((s) => s.id === newDocId) ? prev : [newBatch, ...prev]));
+      setIsSaveSelectMode(false);
+      setSelectedSaveRowIndices(new Set());
 
-      const updatedRowCount = allDbRows.length + results.length;
+      const excludedCount = results.length - selectedRows.length;
+      const updatedRowCount = allDbRows.length + selectedRows.length;
       showToast(
         '검색내용 저장 완료',
-        `현재 검색된 [${keyword.trim()}] ${results.length}건이 DB 엑셀 시트에 저장되었습니다.`,
+        `선택한 [${keyword.trim()}] ${selectedRows.length}건이 DB 엑셀 시트에 저장되었습니다.${
+          excludedCount > 0 ? ` (제외 ${excludedCount}건)` : ''
+        }`,
         'success'
       );
       showNotice(
         '검색내용 저장 완료',
-        `현재 검색된 [${keyword.trim()}] ${results.length}건이 검색일시와 함께 DB 엑셀 시트에 저장되었습니다.\n\n• 이번 추가: ${results.length}행\n• 총 누적 데이터: ${updatedRowCount}행 (엑셀 헤더 포함 시 ${updatedRowCount + 1}행)\n\n좌측 [데이터전체보기] 메뉴에서 전체 누적 엑셀을 확인하고 다운로드할 수 있습니다.`,
+        `선택한 [${keyword.trim()}] ${selectedRows.length}건이 검색일시와 함께 DB 엑셀 시트에 저장되었습니다.${
+          excludedCount > 0 ? `\n• 제외된 항목: ${excludedCount}행` : ''
+        }\n\n• 이번 추가: ${selectedRows.length}행\n• 총 누적 데이터: ${updatedRowCount}행 (엑셀 헤더 포함 시 ${updatedRowCount + 1}행)\n\n좌측 [저장내용 보기] 메뉴에서 저장된 내용을 확인하고 다운로드할 수 있습니다.`,
         'success'
       );
     } catch (err: any) {
@@ -3710,72 +3597,31 @@ export default function App() {
 
   const handleDeleteDbRow = (row: DbExcelRow) => {
     const targetLabel = row.blog_name || row.username || '선택한 행';
-    const isCrmRow = row.dbSource === 'relevance_crm';
     requestConfirm({
       title: '데이터 행 삭제 확인',
-      message: isCrmRow
-        ? `'${targetLabel}' 데이터를 삭제하시겠습니까?\n[매장방문 블로거] 목록에서도 함께 삭제됩니다.`
-        : `'${targetLabel}' 데이터를 정말로 삭제하시겠습니까?\n[이전 기록] 및 [데이터전체보기]에서 영구 제외됩니다.`,
+      message: `'${targetLabel}' 데이터를 [저장내용 보기]에서 삭제하시겠습니까?\n삭제된 행은 DB에서 영구 제외됩니다.`,
       confirmText: '삭제하기',
       onConfirm: async () => {
         const activeUser = await ensureFirebaseUser();
         if (!activeUser) return;
         try {
-          if (isCrmRow) {
-            if (row.dbDocId && !row.dbDocId.startsWith('crm_')) {
-              await deleteRelevanceCustomerFromDb(row.dbDocId);
-            }
-            setRelevanceCustomers((prev) => prev.filter((c) => c.id !== row.dbDocId));
-          } else {
-            const targetKey = row.username || row.url;
-            if (row.historyDocId && !row.historyDocId.startsWith('session_')) {
-              await deleteRowFromHistoryDoc(row.historyDocId, targetKey);
-            }
-            if (row.historyDocId) {
-              setSearchHistory((prev) =>
-                prev
-                  .map((h) => {
-                    if (h.id === row.historyDocId) {
-                      const nextResults = (h.results || []).filter(
-                        (r) => r.url !== row.url && r.username !== row.username
-                      );
-                      return { ...h, results: nextResults, resultsCount: nextResults.length };
-                    }
-                    return h;
-                  })
-                  .filter((h) => !h.results || h.results.length > 0)
-              );
-            }
-
-            const savedIdsToClean =
-              row.savedDocIds && row.savedDocIds.length > 0
-                ? row.savedDocIds
-                : row.dbSource === 'saved_search' && row.dbDocId
-                ? [row.dbDocId]
-                : [];
-            if (savedIdsToClean.length > 0) {
-              await Promise.all(
-                savedIdsToClean
-                  .filter((docId) => !docId.startsWith('local_'))
-                  .map((docId) => deleteRowFromSearchDoc(docId, targetKey))
-              );
-              const idSet = new Set(savedIdsToClean);
-              setSavedSearchesList((prev) =>
-                prev
-                  .map((search) => {
-                    if (search.id && idSet.has(search.id)) {
-                      return {
-                        ...search,
-                        results: search.results.filter((r) => r.url !== row.url && r.username !== row.username)
-                      };
-                    }
-                    return search;
-                  })
-                  .filter((search) => search.results && search.results.length > 0)
-              );
-            }
+          if (row.dbDocId && !row.dbDocId.startsWith('local_')) {
+            await deleteRowFromSearchDoc(row.dbDocId, row.username || row.url);
           }
-          showNotice('삭제 완료', `'${targetLabel}' 데이터가 삭제되었습니다.`, 'info');
+          setSavedSearchesList((prev) =>
+            prev
+              .map((search) => {
+                if (search.id === row.dbDocId) {
+                  return {
+                    ...search,
+                    results: search.results.filter((r) => r.url !== row.url && r.username !== row.username)
+                  };
+                }
+                return search;
+              })
+              .filter((search) => search.results && search.results.length > 0)
+          );
+          showNotice('삭제 완료', `'${targetLabel}' 데이터가 Firebase에서 삭제되었습니다.`, 'info');
         } catch (err: any) {
           console.error(err);
           showNotice('삭제 실패', `삭제에 실패했습니다: ${err.message}`, 'error');
@@ -3785,47 +3631,21 @@ export default function App() {
   };
 
   const handleDeleteSavedSearch = (searchId: string) => {
-    if (searchId === '__relevance_crm__') {
-      showNotice(
-        '안내',
-        '[매장방문 블로거] 데이터는 좌측 [매장방문 블로거] 메뉴에서 개별 또는 선택 삭제할 수 있습니다.',
-        'info'
-      );
-      return;
-    }
-    const targetSearch = integratedDbSessions.find((s) => s.id === searchId);
+    const targetSearch = savedSearchesList.find((s) => s.id === searchId);
     const targetName = targetSearch ? `[${targetSearch.keyword}] (${targetSearch.results.length}건)` : '선택한 회차';
     requestConfirm({
-      title: '검색 회차 전체 삭제 확인',
-      message: `${targetName}의 모든 데이터가 [이전 기록] 및 [데이터전체보기]에서 영구적으로 삭제됩니다.\n정말로 삭제하시겠습니까?`,
+      title: '저장 회차 전체 삭제 확인',
+      message: `${targetName}의 모든 저장 데이터가 [저장내용 보기]에서 영구적으로 삭제됩니다.\n정말로 삭제하시겠습니까?`,
       confirmText: '회차 삭제',
       onConfirm: async () => {
         const activeUser = await ensureFirebaseUser();
         if (!activeUser) return;
         try {
-          if (targetSearch?.historyDocId && !targetSearch.historyDocId.startsWith('session_')) {
-            await deleteSearchHistoryFromDb(targetSearch.historyDocId);
+          if (!searchId.startsWith('local_')) {
+            await deleteSavedSearch(searchId);
           }
-          if (targetSearch?.historyDocId) {
-            setSearchHistory((prev) => prev.filter((h) => h.id !== targetSearch.historyDocId));
-          }
-
-          const savedIds =
-            targetSearch?.savedDocIds && targetSearch.savedDocIds.length > 0
-              ? targetSearch.savedDocIds
-              : targetSearch?.sourceType === 'saved_search' && searchId
-              ? [searchId]
-              : [];
-          if (savedIds.length > 0) {
-            await Promise.all(
-              savedIds
-                .filter((docId) => !docId.startsWith('local_'))
-                .map((docId) => deleteSavedSearch(docId))
-            );
-            const idSet = new Set(savedIds);
-            setSavedSearchesList((prev) => prev.filter((s) => !s.id || !idSet.has(s.id)));
-          }
-          showNotice('삭제 완료', '선택한 검색 회차가 삭제되었습니다.', 'info');
+          setSavedSearchesList((prev) => prev.filter((s) => s.id !== searchId));
+          showNotice('삭제 완료', '선택한 저장 회차가 삭제되었습니다.', 'info');
         } catch (err: any) {
           console.error(err);
           showNotice('삭제 실패', `삭제에 실패했습니다: ${err.message}`, 'error');
@@ -3835,31 +3655,19 @@ export default function App() {
   };
 
   const handleClearAllDb = () => {
-    if (integratedSearchOnlySessions.length === 0) {
-      showNotice(
-        '안내',
-        '초기화할 검사 기록이 없습니다. ([매장방문 블로거] 데이터는 별도 메뉴에서 안전하게 보호됩니다.)',
-        'info'
-      );
-      return;
-    }
-    const searchRowCount = allDbRows.filter((r) => r.dbSource !== 'relevance_crm').length;
+    if (savedSearchesList.length === 0) return;
     requestConfirm({
-      title: '검사 기록 전체 초기화 확인',
-      message: `누적된 검사 기록 총 ${searchRowCount}행(${integratedSearchOnlySessions.length}개 세션)이 [이전 기록] 및 [데이터전체보기]에서 영구 삭제됩니다.\n([매장방문 블로거] 목록 ${crmDbRows.length}명은 삭제되지 않고 유지됩니다.)\n정말로 초기화하시겠습니까?`,
+      title: '저장 데이터 전체 초기화 확인',
+      message: `[저장내용 보기]의 총 ${allDbRows.length}행(${savedSearchesList.length}개 세션)이 영구 삭제됩니다.\n([이전 기록] 및 [매장방문 블로거] 목록은 유지됩니다.)\n정말로 초기화하시겠습니까?`,
       confirmText: '전체 초기화',
       onConfirm: async () => {
         const activeUser = await ensureFirebaseUser();
         if (!activeUser) return;
         try {
-          await Promise.all([
-            deleteAllSavedSearches(activeUser.uid),
-            clearAllSearchHistoryFromDb(activeUser.uid)
-          ]);
+          await deleteAllSavedSearches(activeUser.uid);
           setSavedSearchesList([]);
-          setSearchHistory([]);
           setSelectedDbRowIds(new Set());
-          showNotice('초기화 완료', '누적된 모든 검사 기록 데이터가 초기화되었습니다.', 'info');
+          showNotice('초기화 완료', '[저장내용 보기]의 모든 데이터가 초기화되었습니다.', 'info');
         } catch (err: any) {
           console.error(err);
           showNotice('초기화 실패', `초기화 중 오류가 발생했습니다: ${err.message}`, 'error');
@@ -4071,7 +3879,7 @@ export default function App() {
     workspace: '새 검사 실행',
     tracker: '키워드,연관검색어',
     history: '이전 기록',
-    database: '데이터전체보기',
+    database: '저장내용 보기',
     'relevance-crm': '매장방문 블로거',
     'web-competitiveness': '블로그 지수순위',
     'place-score': '플레이스순위'
@@ -4188,7 +3996,7 @@ export default function App() {
                 >
                   <span className="flex items-center gap-2.5">
                     <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                    <span>데이터전체보기</span>
+                    <span>저장내용 보기</span>
                   </span>
                   <span className="text-xs font-mono tabular-nums text-gray-600">{allDbRows.length}</span>
                 </button>
@@ -4538,7 +4346,7 @@ export default function App() {
               loading={loading}
               currentResults={results}
               searchHistory={searchHistory}
-              savedSearchesList={integratedSearchOnlySessions}
+              savedSearchesList={savedSearchesList}
               allDbRows={allDbRows}
               contactHistorySet={contactHistorySet}
               contactHistoryThreadIds={contactHistoryThreadIds}
@@ -4614,12 +4422,10 @@ export default function App() {
             <DatabaseView
               allDbRows={allDbRows}
               filteredDbRows={filteredDbRows}
-              savedSearchesList={integratedDbSessions}
+              savedSearchesList={savedSearchesList}
               isLoadingSearches={isLoadingSearches}
               dbViewMode={dbViewMode}
               setDbViewMode={setDbViewMode}
-              dbSourceFilter={dbSourceFilter}
-              setDbSourceFilter={setDbSourceFilter}
               dbSearchFilter={dbSearchFilter}
               setDbSearchFilter={setDbSearchFilter}
               dbGradeFilter={dbGradeFilter}
@@ -4802,15 +4608,38 @@ export default function App() {
 
                   {/* Actions Bar (Top Right) */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleSaveToDb}
-                      disabled={results.length === 0 || isSavingDb}
-                      className="h-8.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed border border-transparent text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
-                    >
-                      {isSavingDb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                      <span>검색내용 저장</span>
-                    </button>
+                    {isSaveSelectMode ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleSaveToDb}
+                          disabled={selectedSaveRowIndices.size === 0 || isSavingDb}
+                          className="h-8.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed border border-transparent text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          {isSavingDb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                          <span>저장 ({selectedSaveRowIndices.size}건)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCancelSaveSelectMode}
+                          disabled={isSavingDb}
+                          className="h-8.5 px-3 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-300 text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>취소</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleEnterSaveSelectMode}
+                        disabled={results.length === 0 || isSavingDb}
+                        className="h-8.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed border border-transparent text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        {isSavingDb ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        <span>검색내용 저장</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleOpenTemplatePicker}
@@ -5001,6 +4830,17 @@ export default function App() {
                   <table className="w-full text-left text-xs whitespace-nowrap relative border-collapse text-gray-700">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-800 sticky top-0 z-20 font-bold">
                       <tr>
+                        {isSaveSelectMode && (
+                          <th className="px-3 py-2.5 text-center w-10 border-r border-slate-200 bg-emerald-50/70">
+                            <input
+                              type="checkbox"
+                              checked={results.length > 0 && selectedSaveRowIndices.size === results.length}
+                              onChange={handleToggleSelectAllSaveRows}
+                              className="rounded cursor-pointer accent-emerald-600"
+                              title="전체 선택 / 해제"
+                            />
+                          </th>
+                        )}
                         <th className="px-3 py-2.5 border-r border-slate-200 min-w-[85px]">검색일시</th>
                         <th className="px-3 py-2.5 border-r border-slate-200 min-w-[120px]">검색 키워드</th>
                         <th className="px-2.5 py-2.5 text-center w-12 border-r border-slate-200">순위</th>
@@ -5054,8 +4894,25 @@ export default function App() {
                             r.quality_score,
                             scoreWeights
                           );
+                          const isCheckedForSave = selectedSaveRowIndices.has(idx);
                           return (
-                            <tr key={idx} className="hover:bg-neutral-50 transition-colors">
+                            <tr
+                              key={idx}
+                              className={cn(
+                                'hover:bg-neutral-50 transition-colors',
+                                isSaveSelectMode && !isCheckedForSave && 'opacity-50 bg-slate-50/70'
+                              )}
+                            >
+                              {isSaveSelectMode && (
+                                <td className="px-3 py-2 text-center border-r border-slate-100 bg-emerald-50/30">
+                                  <input
+                                    type="checkbox"
+                                    checked={isCheckedForSave}
+                                    onChange={() => handleToggleSaveRow(idx)}
+                                    className="rounded cursor-pointer accent-emerald-600"
+                                  />
+                                </td>
+                              )}
                               <td className="px-3 py-2 font-mono tabular-nums border-r border-slate-100 text-gray-700 font-medium">
                                 {formatTimeOnly(r.search_datetime || workspaceSearchDatetime)}
                               </td>

@@ -1619,7 +1619,7 @@ export const RelevanceCrmView: React.FC<RelevanceCrmViewProps> = ({
                   <div>
                     <div className="font-semibold text-[13px]">자동 수집 항목 수정 비활성화</div>
                     <div className="text-[13px] text-amber-900 mt-0.5 leading-relaxed">
-                      크롤링 및 데이터전체보기에서 불러온 블로거·발송 정보는 수정할 수 없으며, 방문 이력과 개인정보(이름·나이·연락처·메모)만 입력/수정 가능합니다.
+                      크롤링 및 저장내용 보기에서 불러온 블로거·발송 정보는 수정할 수 없으며, 방문 이력과 개인정보(이름·나이·연락처·메모)만 입력/수정 가능합니다.
                     </div>
                   </div>
                 </div>

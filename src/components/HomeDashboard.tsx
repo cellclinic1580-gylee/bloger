@@ -1378,7 +1378,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
-                <h4 className="text-sm font-semibold text-slate-900">데이터전체보기</h4>
+                <h4 className="text-sm font-semibold text-slate-900">저장내용 보기</h4>
               </div>
               <p className="text-[13px] text-gray-600 mt-1 tabular-nums leading-relaxed">
                 현재 {allDbRows.length}행 ({savedSearchesList.length}개 세션) 누적 저장됨 · 검색일시/키워드/점수/발송이력 포함

@@ -30,7 +30,11 @@ interface HistoryViewProps {
   contactSentDateMap?: Map<string, string>;
   onLoadHistoryResults?: (item: SearchHistoryItem) => void;
   onReSearchFromHistory: (item: SearchHistoryItem) => void;
-  onQuickSaveHistoryToDb: (item: SearchHistoryItem, e: React.MouseEvent) => void;
+  onQuickSaveHistoryToDb: (
+    item: SearchHistoryItem,
+    e: React.MouseEvent,
+    selectedResults?: BlogResult[]
+  ) => void | Promise<void>;
   onDeleteHistoryItem: (id: string, e: React.MouseEvent) => void;
   onClearAllHistory: () => void;
   onGoToNewSearch: () => void;
@@ -81,6 +85,68 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [previewHistoryItem, setPreviewHistoryItem] = useState<SearchHistoryItem | null>(null);
   const [modalQuery, setModalQuery] = useState('');
   const [modalGradeFilter, setModalGradeFilter] = useState<'ALL' | 'S' | 'A' | 'B' | 'C'>('ALL');
+  const [isModalSaveSelectMode, setIsModalSaveSelectMode] = useState(false);
+  const [selectedModalSaveKeys, setSelectedModalSaveKeys] = useState<Set<string>>(new Set());
+  const [isModalSaving, setIsModalSaving] = useState(false);
+
+  const getModalRowKey = (r: BlogResult, idx?: number) =>
+    `${(r.username || '').trim().toLowerCase()}__${r.rank ?? ''}__${r.url || idx || ''}`;
+
+  const closePreviewModal = () => {
+    setPreviewHistoryItem(null);
+    setIsModalSaveSelectMode(false);
+    setSelectedModalSaveKeys(new Set());
+  };
+
+  const enterModalSaveSelectMode = () => {
+    const allRows = activePreviewItem?.results || [];
+    if (allRows.length === 0) return;
+    setSelectedModalSaveKeys(new Set(allRows.map((r, idx) => getModalRowKey(r, idx))));
+    setIsModalSaveSelectMode(true);
+  };
+
+  const cancelModalSaveSelectMode = () => {
+    setIsModalSaveSelectMode(false);
+    setSelectedModalSaveKeys(new Set());
+  };
+
+  const toggleModalSaveRow = (key: string) => {
+    setSelectedModalSaveKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleSelectAllModalSaveRows = () => {
+    const visibleKeys = filteredModalResults.map((r, idx) => getModalRowKey(r, idx));
+    const allVisibleSelected = visibleKeys.length > 0 && visibleKeys.every((k) => selectedModalSaveKeys.has(k));
+    setSelectedModalSaveKeys((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        visibleKeys.forEach((k) => next.delete(k));
+      } else {
+        visibleKeys.forEach((k) => next.add(k));
+      }
+      return next;
+    });
+  };
+
+  const handleConfirmModalSave = async (e: React.MouseEvent) => {
+    if (!activePreviewItem) return;
+    const allRows = activePreviewItem.results || [];
+    const chosen = allRows.filter((r, idx) => selectedModalSaveKeys.has(getModalRowKey(r, idx)));
+    if (chosen.length === 0) return;
+    setIsModalSaving(true);
+    try {
+      await onQuickSaveHistoryToDb(activePreviewItem, e, chosen);
+      setIsModalSaveSelectMode(false);
+      setSelectedModalSaveKeys(new Set());
+    } finally {
+      setIsModalSaving(false);
+    }
+  };
 
   const activePreviewItem = useMemo(() => {
     if (!previewHistoryItem) return null;
@@ -418,6 +484,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                                   setPreviewHistoryItem(item);
                                   setModalQuery('');
                                   setModalGradeFilter('ALL');
+                                  setIsModalSaveSelectMode(false);
+                                  setSelectedModalSaveKeys(new Set());
                                 }}
                                 className="h-8 px-2.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                               >
@@ -511,10 +579,35 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>DB 저장됨</span>
                   </span>
+                ) : isModalSaveSelectMode ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleConfirmModalSave}
+                      disabled={selectedModalSaveKeys.size === 0 || isModalSaving}
+                      className="h-8.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      {isModalSaving ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                      )}
+                      <span>저장 ({selectedModalSaveKeys.size}건)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelModalSaveSelectMode}
+                      disabled={isModalSaving}
+                      className="h-8.5 px-3 bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-300 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>취소</span>
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="button"
-                    onClick={(e) => onQuickSaveHistoryToDb(activePreviewItem, e)}
+                    onClick={enterModalSaveSelectMode}
                     className="h-8.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -574,7 +667,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setPreviewHistoryItem(null)}
+                  onClick={closePreviewModal}
                   className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0"
                   aria-label="닫기"
                 >
@@ -633,6 +726,22 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                 <table className="w-full text-left text-xs whitespace-nowrap border-collapse text-gray-700">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-800 sticky top-0 z-10 font-bold">
                     <tr>
+                      {isModalSaveSelectMode && (
+                        <th className="px-3 py-2.5 text-center w-10 border-r border-slate-200 bg-emerald-50/70">
+                          <input
+                            type="checkbox"
+                            checked={
+                              filteredModalResults.length > 0 &&
+                              filteredModalResults.every((r, idx) =>
+                                selectedModalSaveKeys.has(getModalRowKey(r, idx))
+                              )
+                            }
+                            onChange={toggleSelectAllModalSaveRows}
+                            className="rounded cursor-pointer accent-emerald-600"
+                            title="전체 선택 / 해제"
+                          />
+                        </th>
+                      )}
                       <th className="px-3 py-2.5 border-r border-slate-200 min-w-[85px]">검색일시</th>
                       <th className="px-3 py-2.5 border-r border-slate-200 min-w-[120px]">검색 키워드</th>
                       <th className="px-2.5 py-2.5 text-center w-12 border-r border-slate-200">순위</th>
@@ -662,8 +771,25 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       const w = computeWeighted(r);
                       const hasContactHistory =
                         contactHistorySet.has(r.username) || (r.contact && contactHistorySet.has(r.contact));
+                      const rowKey = getModalRowKey(r, idx);
+                      const isCheckedForSave = selectedModalSaveKeys.has(rowKey);
                       return (
-                        <tr key={`${r.username}_${r.rank}_${idx}`} className="hover:bg-neutral-50 transition-colors">
+                        <tr
+                          key={`${r.username}_${r.rank}_${idx}`}
+                          className={`hover:bg-neutral-50 transition-colors ${
+                            isModalSaveSelectMode && !isCheckedForSave ? 'opacity-50 bg-slate-50/70' : ''
+                          }`}
+                        >
+                          {isModalSaveSelectMode && (
+                            <td className="px-3 py-2 text-center border-r border-slate-100 bg-emerald-50/30">
+                              <input
+                                type="checkbox"
+                                checked={isCheckedForSave}
+                                onChange={() => toggleModalSaveRow(rowKey)}
+                                className="rounded cursor-pointer accent-emerald-600"
+                              />
+                            </td>
+                          )}
                           <td className="px-3 py-2 font-mono tabular-nums border-r border-slate-100">
                             {formatTimeOnly(r.search_datetime || activePreviewItem.timestamp)}
                           </td>
