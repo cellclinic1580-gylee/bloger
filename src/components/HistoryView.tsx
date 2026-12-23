@@ -404,13 +404,11 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                   <th className="px-4 py-3 text-right">수집 수</th>
                   <th className="px-4 py-3 text-right">이메일 발송</th>
                   <th className="px-4 py-3 text-center">AI 분석</th>
-                  <th className="px-4 py-3 text-center">DB 저장</th>
                   <th className="px-5 py-3 text-right min-w-[200px]">결과보기 및 관리</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredHistory.map((item, idx) => {
-                  const isSaved = isItemSavedInDb(item);
                   const emailSentCount = getItemEmailSentCount(item);
 
                   return (
@@ -452,25 +450,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                           </span>
                         ) : (
                           <span className="text-gray-600">일반 수집</span>
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3 text-center">
-                        {isSaved ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            저장됨
-                          </span>
-                        ) : item.results && item.results.length > 0 ? (
-                          <button
-                            type="button"
-                            onClick={(e) => onQuickSaveHistoryToDb(item, e)}
-                            className="px-2 py-1 bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-200 hover:border-emerald-300 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer"
-                          >
-                            + DB 저장
-                          </button>
-                        ) : (
-                          <span className="text-gray-600">미저장</span>
                         )}
                       </td>
 
